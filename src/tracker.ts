@@ -22,6 +22,23 @@ export class Position {
   }
 }
 
+export interface ClosedTrade {
+  mint: string;
+  symbol: string;
+  pnlSol: number;
+  pnlPct: number;
+  closedAt: number;
+}
+
+export interface Stats {
+  n: number;
+  winRate: number;
+  pnlSol: number;
+  profitFactor: number;
+  best: ClosedTrade | null;
+  worst: ClosedTrade | null;
+}
+
 const csv = (v: string | number) => (/[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
 
 export class Tracker {
@@ -29,6 +46,7 @@ export class Tracker {
   closed = 0;
   wins = 0;
   realizedSol = 0;
+  history: ClosedTrade[] = [];
 
   constructor(private cfg: Config) {
     mkdirSync("data", { recursive: true });
@@ -53,13 +71,31 @@ export class Tracker {
     this.closed++;
     if (pnl > 0) this.wins++;
     this.realizedSol += pnl;
+    const pnlPct = (proceedsSol / pos.costSol - 1) * 100;
+    this.history.push({ mint: pos.mint, symbol: pos.symbol, pnlSol: pnl, pnlPct, closedAt: Date.now() });
     const row = [
       new Date().toISOString().slice(0, 19) + "Z", pos.mint, pos.symbol,
       pos.costSol.toFixed(4), proceedsSol.toFixed(4), pnl.toFixed(4),
-      ((proceedsSol / pos.costSol - 1) * 100).toFixed(1), pos.holdSec().toFixed(0), pos.reason, reason,
+      pnlPct.toFixed(1), pos.holdSec().toFixed(0), pos.reason, reason,
     ];
     appendFileSync(TRADE_LOG, row.map(csv).join(",") + "\n");
     return pnl;
+  }
+
+  /** Stats over trades closed at or after `sinceMs` (default: whole session). */
+  stats(sinceMs = 0): Stats {
+    const ts = this.history.filter((t) => t.closedAt >= sinceMs);
+    const grossWin = ts.filter((t) => t.pnlSol > 0).reduce((a, t) => a + t.pnlSol, 0);
+    const grossLoss = -ts.filter((t) => t.pnlSol <= 0).reduce((a, t) => a + t.pnlSol, 0);
+    const byPct = [...ts].sort((a, b) => b.pnlPct - a.pnlPct);
+    return {
+      n: ts.length,
+      winRate: ts.length ? (ts.filter((t) => t.pnlSol > 0).length / ts.length) * 100 : 0,
+      pnlSol: ts.reduce((a, t) => a + t.pnlSol, 0),
+      profitFactor: grossLoss ? grossWin / grossLoss : grossWin ? Infinity : NaN,
+      best: byPct[0] ?? null,
+      worst: byPct[byPct.length - 1] ?? null,
+    };
   }
 
   summary(): string {

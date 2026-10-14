@@ -6,6 +6,7 @@ import { loadConfig, type Config } from "./config";
 import { PaperExecutor } from "./executor";
 import { streamEvents } from "./listener";
 import { log } from "./log";
+import { msg, Notifier } from "./notify";
 import { curveProgress, priceSol, toSol } from "./pump/curve";
 import type { CompleteEvent, CreateEvent, PumpEvent, TradeEvent } from "./pump/events";
 import { RiskManager } from "./risk";
@@ -18,12 +19,14 @@ class Bot {
   private executor: PaperExecutor;
   private tracker: Tracker;
   private watching = new Map<string, TokenWatch>();
+  readonly notifier: Notifier;
 
   constructor(private cfg: Config) {
     this.strategy = new Strategy(cfg);
     this.risk = new RiskManager(cfg);
     this.executor = new PaperExecutor(cfg);
     this.tracker = new Tracker(cfg);
+    this.notifier = new Notifier(cfg.telegramBotToken, cfg.telegramChatId);
   }
 
   onEvent(sig: string, ev: PumpEvent): void {
@@ -60,6 +63,7 @@ class Bot {
       `BUY  ${w.create.symbol.padEnd(10)} ${this.cfg.buySizeSol.toFixed(3)} SOL @ ` +
         `${priceSol(t.virtualSolReserves, t.virtualTokenReserves).toExponential(3)}  fee=${t.feeBps}bps  (${reason})  ${t.mint}`,
     );
+    if (this.cfg.telegramTrades) this.notifier.send(msg.buy(w.create.symbol, t.mint, this.cfg.buySizeSol, reason));
   }
 
   private onComplete(ev: CompleteEvent): void {
@@ -75,6 +79,10 @@ class Bot {
     const proceeds = this.executor.sell(pos.state, pos.tokens);
     const pnl = this.tracker.close(pos, proceeds, reason);
     this.risk.recordPnl(pnl);
+    if (this.cfg.telegramTrades) {
+      const pct = (proceeds / pos.costSol - 1) * 100;
+      this.notifier.send(msg.sell(pos.symbol, pos.mint, pnl, pct, reason.replace(/\s*[+-]\d+%$/, ""), pos.holdSec(), this.executor.balanceSol));
+    }
     log.info(
       `SELL ${pos.symbol.padEnd(10)} ${pnl >= 0 ? "+" : ""}${pnl.toFixed(4)} SOL  (${reason})  balance=${this.executor.balanceSol.toFixed(4)} SOL`,
     );
@@ -89,10 +97,16 @@ class Bot {
     log.info(`[stats] ${this.tracker.summary()} balance=${this.executor.balanceSol.toFixed(4)} SOL watching=${this.watching.size}`);
   }
 
-  /** Mark open positions to market so the trade log is complete. */
-  shutdown(): void {
+  postSummary(title: string, sinceMs = 0): void {
+    this.notifier.send(msg.summary(title, this.tracker.stats(sinceMs), this.executor.balanceSol, this.tracker.positions.size));
+  }
+
+  /** Mark open positions to market so the trade log is complete, then flush Telegram. */
+  async shutdown(): Promise<void> {
     for (const pos of [...this.tracker.positions.values()]) this.checkExit(pos, false, "shutdown");
     log.info(`[final] ${this.tracker.summary()} balance=${this.executor.balanceSol.toFixed(4)} SOL`);
+    this.notifier.send(msg.stopped(this.tracker.stats(), this.executor.balanceSol));
+    await this.notifier.drain();
   }
 }
 
@@ -126,10 +140,27 @@ function main(): void {
   setInterval(() => bot.housekeeping(), 5_000);
   setInterval(() => bot.stats(), 60_000);
 
+  if (bot.notifier.enabled) {
+    log.info(`posting to Telegram chat ${cfg.telegramChatId}`);
+    bot.notifier.send(msg.started(cfg.paperStartBalanceSol));
+    if (cfg.telegramSummaryMin > 0) {
+      setInterval(() => bot.postSummary(`Last ${cfg.telegramSummaryMin} min`, Date.now() - cfg.telegramSummaryMin * 60_000), cfg.telegramSummaryMin * 60_000);
+    }
+    // Daily report just after midnight UTC, covering the day that ended.
+    const scheduleDaily = () => {
+      const now = new Date();
+      const next = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 0, 0, 5);
+      setTimeout(() => {
+        bot.postSummary(`Daily report ${new Date(next - 86_400_000).toISOString().slice(0, 10)}`, next - 86_400_000 - 5_000);
+        scheduleDaily();
+      }, next - now.getTime());
+    };
+    scheduleDaily();
+  }
+
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.on(signal, () => {
-      bot.shutdown();
-      process.exit(0);
+      void bot.shutdown().finally(() => process.exit(0));
     });
   }
 }
