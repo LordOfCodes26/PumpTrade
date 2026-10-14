@@ -46,7 +46,7 @@ function load(path: string): Trade[] {
       pnlSol: Number(r[col("pnl_sol")]),
       pnlPct: Number(r[col("pnl_pct")]),
       holdSec: Number(r[col("hold_sec")]),
-      exit: r[col("exit_reason")].replace(/\s*[+-]\d+%$/, ""),
+      exit: r[col("exit_reason")].split(" · ")[0].replace(/\s*[+-]\d+%$/, ""),
       buyers: m ? Number(m[1]) : NaN,
       inflowSol: m ? Number(m[2]) : NaN,
       ageSec: m ? Number(m[3]) : NaN,

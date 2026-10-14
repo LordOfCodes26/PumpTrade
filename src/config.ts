@@ -13,6 +13,9 @@ const str = (name: string, def = ""): string => (process.env[name] ?? def).split
 /** Entry, exit and sizing rules for one strategy. Each strategy paper-trades its own balance. */
 export interface StrategyParams {
   name: string;
+  kind: "filter" | "copy"; // filter = entry rules on new tokens; copy = mirror leader wallets
+  copyWallets: Set<string>;
+  copyMinBuySol: number; // ignore leader buys smaller than this
   // entry
   minAgeSec: number; // token must be at least this old...
   maxAgeSec: number; // ...and no older than this (stop watching after)
@@ -24,7 +27,7 @@ export interface StrategyParams {
   maxCurveProgress: number; // reject for good once the curve is further along than this
   maxDevBuySol: number;
   rejectIfDevSold: boolean;
-  // exits
+  // exits (0 disables)
   takeProfitPct: number;
   stopLossPct: number;
   maxHoldSec: number;
@@ -36,6 +39,7 @@ export interface StrategyParams {
 }
 
 export function loadConfig() {
+  const filter = { kind: "filter" as const, copyWallets: new Set<string>(), copyMinBuySol: 0 };
   const shared = {
     paperStartBalanceSol: num("PAPER_START_BALANCE_SOL", 5),
     buySizeSol: num("BUY_SIZE_SOL", 0.1),
@@ -46,6 +50,7 @@ export function loadConfig() {
   // "early": buy the first seconds of momentum.
   const early: StrategyParams = {
     name: "early",
+    ...filter,
     minAgeSec: num("MIN_TOKEN_AGE_SEC", 5),
     maxAgeSec: num("WATCH_WINDOW_SEC", 60),
     minBuys: num("MIN_BUYS", 8),
@@ -65,6 +70,7 @@ export function loadConfig() {
   // "mcap": wait until a token has survived launch and reached ~2-3x launch market cap.
   const mcap: StrategyParams = {
     name: "mcap",
+    ...filter,
     minAgeSec: num("MCAP_MIN_AGE_SEC", 120),
     maxAgeSec: num("MCAP_MAX_AGE_SEC", 1800),
     minBuys: num("MCAP_MIN_BUYS", 30),
@@ -81,7 +87,31 @@ export function loadConfig() {
     ...shared,
   };
 
-  const all = { early, mcap };
+  // "copy": mirror the bonding-curve trades of leader wallets (buy when they buy, sell the share they sell).
+  const copy: StrategyParams = {
+    name: "copy",
+    kind: "copy",
+    copyWallets: new Set(str("COPY_WALLETS").split(",").map((s) => s.trim()).filter(Boolean)),
+    copyMinBuySol: num("COPY_MIN_BUY_SOL", 0.2),
+    minAgeSec: 0,
+    maxAgeSec: 0,
+    minBuys: 0,
+    minUniqueBuyers: 0,
+    minNetSolInflow: 0,
+    minMcapSol: 0,
+    maxMcapSol: num("COPY_MAX_MCAP_SOL", 0),
+    maxCurveProgress: 1,
+    maxDevBuySol: Infinity,
+    rejectIfDevSold: false,
+    takeProfitPct: num("COPY_TAKE_PROFIT_PCT", 0),
+    stopLossPct: num("COPY_STOP_LOSS_PCT", 50),
+    maxHoldSec: num("COPY_MAX_HOLD_SEC", 3600),
+    ...shared,
+    buySizeSol: num("COPY_BUY_SIZE_SOL", shared.buySizeSol),
+    maxOpenPositions: num("COPY_MAX_OPEN_POSITIONS", 5),
+  };
+
+  const all = { early, mcap, copy };
   const names = str("STRATEGIES", "early,mcap").split(",").map((s) => s.trim()).filter(Boolean);
   for (const n of names) if (!(n in all)) throw new Error(`unknown strategy "${n}" in STRATEGIES (have: ${Object.keys(all).join(", ")})`);
 
@@ -99,6 +129,7 @@ export function loadConfig() {
   };
   if (cfg.mode !== "paper") throw new Error("Only MODE=paper is implemented so far.");
   if (!cfg.strategies.length) throw new Error("STRATEGIES is empty");
+  if (names.includes("copy") && !copy.copyWallets.size) throw new Error("strategy copy needs COPY_WALLETS");
   return cfg;
 }
 

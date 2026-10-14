@@ -8,7 +8,7 @@ import { PaperExecutor } from "./executor";
 import { streamEvents } from "./listener";
 import { log } from "./log";
 import { msg, Notifier, type BookView } from "./notify";
-import { curveProgress, priceSol, toSol } from "./pump/curve";
+import { curveProgress, mcapSol, priceSol, toSol } from "./pump/curve";
 import type { CompleteEvent, CreateEvent, PumpEvent, TradeEvent } from "./pump/events";
 import { RiskManager } from "./risk";
 import { Strategy, TokenWatch } from "./strategy";
@@ -20,6 +20,8 @@ class Book {
   readonly risk: RiskManager;
   readonly executor: PaperExecutor;
   readonly tracker: Tracker;
+  /** copy strategy: token balance each leader built up while we watched, per mint */
+  readonly leaderTokens = new Map<string, bigint>();
 
   constructor(readonly p: StrategyParams, slippageBps: number) {
     this.strategy = new Strategy(p);
@@ -53,7 +55,7 @@ class Book {
   }
 }
 
-class Bot {
+export class Bot {
   readonly books: Book[];
   private watching = new Map<string, TokenWatch>();
   private readonly watchSec: number;
@@ -63,7 +65,7 @@ class Bot {
 
   constructor(private cfg: Config) {
     this.books = cfg.strategies.map((p) => new Book(p, cfg.paperSlippageBps));
-    this.watchSec = Math.max(...cfg.strategies.map((p) => p.maxAgeSec));
+    this.watchSec = Math.max(60, ...cfg.strategies.map((p) => p.maxAgeSec));
     this.notifier = new Notifier(cfg.telegramBotToken, cfg.telegramChatId);
   }
 
@@ -85,11 +87,14 @@ class Bot {
         this.checkExit(book, pos);
       }
     }
+    for (const book of this.books) {
+      if (book.p.kind === "copy" && book.p.copyWallets.has(t.user)) this.onLeaderTrade(book, t);
+    }
     const w = this.watching.get(t.mint);
     if (!w) return;
     w.onTrade(sig, t);
     for (const book of this.books) {
-      if (book.tracker.positions.has(t.mint)) continue;
+      if (book.p.kind !== "filter" || book.tracker.positions.has(t.mint)) continue;
       const { enter, reason } = book.strategy.evaluate(w);
       if (!reason) continue;
       w.decidedBy.add(book.name);
@@ -97,24 +102,54 @@ class Bot {
         log.debug(`[${book.name}] skip ${w.create.symbol}: ${reason}`);
         continue;
       }
-      this.enter(book, w, t, reason);
+      this.enter(book, w.create.symbol, t, reason);
     }
   }
 
-  private enter(book: Book, w: TokenWatch, t: TradeEvent, reason: string): void {
+  /** copy strategy: a leader wallet traded on a bonding curve. */
+  private onLeaderTrade(book: Book, t: TradeEvent): void {
+    const key = `${t.user}:${t.mint}`;
+    const held = book.leaderTokens.get(key) ?? 0n;
+    const sol = toSol(t.solAmount);
+    const mcap = mcapSol(t.virtualSolReserves, t.virtualTokenReserves);
+    const who = `${t.user.slice(0, 4)}…${t.user.slice(-4)}`;
+    const symbol = this.watching.get(t.mint)?.create.symbol ?? `${t.mint.slice(0, 4)}…${t.mint.slice(-4)}`;
+    if (t.isBuy) {
+      book.leaderTokens.set(key, held + t.tokenAmount);
+      if (book.tracker.positions.has(t.mint)) return; // already following this token; don't add
+      if (!t.solQuoted || t.mayhem) return;
+      if (sol < book.p.copyMinBuySol) return void log.debug(`[${book.name}] skip ${who} buy of ${sol.toFixed(3)} SOL: too small`);
+      if (book.p.maxMcapSol && mcap > book.p.maxMcapSol) return void log.debug(`[${book.name}] skip ${symbol}: mcap ${mcap.toFixed(0)} SOL`);
+      this.enter(book, symbol, t, `copy ${who} buy ${sol.toFixed(2)} SOL · mcap ${mcap.toFixed(0)} SOL`);
+      return;
+    }
+    // Leader sold: sell the same share of our position.
+    const share = held > 0n ? Math.min(1, Number(t.tokenAmount) / Number(held)) : 1;
+    const left = held > t.tokenAmount ? held - t.tokenAmount : 0n;
+    if (left > 0n) book.leaderTokens.set(key, left);
+    else book.leaderTokens.delete(key);
+    const pos = book.tracker.positions.get(t.mint);
+    if (!pos) return;
+    pos.state = t;
+    const detail = `${who} sold ${(share * 100).toFixed(0)}% of bag · mcap ${mcap.toFixed(0)} SOL`;
+    if (share >= 0.95) this.sell(book, pos, pos.tokens, `leader sold · ${detail}`);
+    else this.sell(book, pos, (pos.tokens * BigInt(Math.round(share * 10_000))) / 10_000n, `leader sold part · ${detail}`);
+  }
+
+  private enter(book: Book, symbol: string, t: TradeEvent, reason: string): void {
     const tag = `[${book.name}]`;
-    if (this.paused) return void log.info(`${tag} signal on ${w.create.symbol} but paused`);
+    if (this.paused) return void log.info(`${tag} signal on ${symbol} but paused`);
     const { ok, why } = book.risk.canOpen(book.tracker.positions.size, book.executor.balanceSol);
-    if (!ok) return void log.info(`${tag} signal on ${w.create.symbol} but blocked: ${why}`);
+    if (!ok) return void log.info(`${tag} signal on ${symbol} but blocked: ${why}`);
 
     const size = book.p.buySizeSol;
     const tokens = book.executor.buy(t, size);
-    book.tracker.positions.set(t.mint, new Position(t.mint, w.create.symbol, tokens, size, t, reason));
+    book.tracker.positions.set(t.mint, new Position(t.mint, symbol, tokens, size, t, reason));
     log.info(
-      `${tag} BUY  ${w.create.symbol.padEnd(10)} ${size.toFixed(3)} SOL @ ` +
+      `${tag} BUY  ${symbol.padEnd(10)} ${size.toFixed(3)} SOL @ ` +
         `${priceSol(t.virtualSolReserves, t.virtualTokenReserves).toExponential(3)}  fee=${t.feeBps}bps  (${reason})  ${t.mint}`,
     );
-    if (this.cfg.telegramTrades) this.notifier.send(msg.buy(book.name, w.create.symbol, t.mint, size, reason));
+    if (this.cfg.telegramTrades) this.notifier.send(msg.buy(book.name, symbol, t.mint, size, reason));
   }
 
   private onComplete(ev: CompleteEvent): void {
@@ -128,12 +163,19 @@ class Bot {
   private checkExit(book: Book, pos: Position, graduated = false, forceReason?: string): void {
     const value = book.executor.quoteSell(pos.state, pos.tokens);
     const reason = forceReason ?? book.tracker.exitReason(pos, value, graduated);
-    if (!reason) return;
-    const proceeds = book.executor.sell(pos.state, pos.tokens);
-    const pnl = book.tracker.close(pos, proceeds, reason);
+    if (reason) this.sell(book, pos, pos.tokens, reason);
+  }
+
+  /** Sell `tokens` of a position (all of it closes the position) at its latest curve state. */
+  private sell(book: Book, pos: Position, tokens: bigint, reason: string): void {
+    if (tokens <= 0n) return;
+    const full = tokens >= pos.tokens;
+    const cost = full ? pos.costSol : pos.costSol * (Number(tokens) / Number(pos.tokens));
+    const proceeds = book.executor.sell(pos.state, full ? pos.tokens : tokens);
+    const pnl = full ? book.tracker.close(pos, proceeds, reason) : book.tracker.closePart(pos, tokens, proceeds, reason);
     book.risk.recordPnl(pnl);
     if (this.cfg.telegramTrades) {
-      const pct = (proceeds / pos.costSol - 1) * 100;
+      const pct = (proceeds / cost - 1) * 100;
       this.notifier.send(
         msg.sell(book.name, pos.symbol, pos.mint, pnl, pct, reason.replace(/\s*[+-]\d+%$/, ""), pos.holdSec(), book.executor.balanceSol),
       );
@@ -295,4 +337,4 @@ function main(): void {
   }
 }
 
-main();
+if (require.main === module) main();

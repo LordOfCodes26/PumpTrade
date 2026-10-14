@@ -9,8 +9,8 @@ export class Position {
   constructor(
     readonly mint: string,
     readonly symbol: string,
-    readonly tokens: bigint,
-    readonly costSol: number,
+    public tokens: bigint, // reduced by partial sells
+    public costSol: number, // cost basis of the tokens still held
     public state: TradeEvent, // latest curve state seen for this mint
     readonly reason: string,
   ) {}
@@ -61,26 +61,38 @@ export class Tracker {
     const pct = (valueSol / pos.costSol - 1) * 100;
     const p = `${pct >= 0 ? "+" : ""}${pct.toFixed(0)}%`;
     if (graduated) return `graduated ${p}`;
-    if (pct >= this.p.takeProfitPct) return `take profit ${p}`;
-    if (pct <= -this.p.stopLossPct) return `stop loss ${p}`;
-    if (pos.holdSec() >= this.p.maxHoldSec) return `max hold ${p}`;
+    if (this.p.takeProfitPct && pct >= this.p.takeProfitPct) return `take profit ${p}`;
+    if (this.p.stopLossPct && pct <= -this.p.stopLossPct) return `stop loss ${p}`;
+    if (this.p.maxHoldSec && pos.holdSec() >= this.p.maxHoldSec) return `max hold ${p}`;
     return null;
   }
 
   close(pos: Position, proceedsSol: number, reason: string): number {
     this.positions.delete(pos.mint);
-    const pnl = proceedsSol - pos.costSol;
+    return this.record(pos, pos.costSol, proceedsSol, reason);
+  }
+
+  /** Sell part of a position: `tokens` out of pos.tokens. Logged as its own trade row. */
+  closePart(pos: Position, tokens: bigint, proceedsSol: number, reason: string): number {
+    const cost = pos.costSol * (Number(tokens) / Number(pos.tokens));
+    pos.tokens -= tokens;
+    pos.costSol -= cost;
+    return this.record(pos, cost, proceedsSol, reason);
+  }
+
+  private record(pos: Position, costSol: number, proceedsSol: number, reason: string): number {
+    const pnl = proceedsSol - costSol;
     this.closed++;
     if (pnl > 0) this.wins++;
     this.realizedSol += pnl;
-    const pnlPct = (proceedsSol / pos.costSol - 1) * 100;
+    const pnlPct = (proceedsSol / costSol - 1) * 100;
     this.history.push({
       mint: pos.mint, symbol: pos.symbol, pnlSol: pnl, pnlPct,
-      exit: reason.replace(/\s*[+-]\d+%$/, ""), strategy: this.p.name, closedAt: Date.now(),
+      exit: reason.split(" · ")[0].replace(/\s*[+-]\d+%$/, ""), strategy: this.p.name, closedAt: Date.now(),
     });
     const row = [
       new Date().toISOString().slice(0, 19) + "Z", pos.mint, pos.symbol,
-      pos.costSol.toFixed(4), proceedsSol.toFixed(4), pnl.toFixed(4),
+      costSol.toFixed(4), proceedsSol.toFixed(4), pnl.toFixed(4),
       pnlPct.toFixed(1), pos.holdSec().toFixed(0), pos.reason, reason,
     ];
     appendFileSync(this.logPath, row.map(csv).join(",") + "\n");

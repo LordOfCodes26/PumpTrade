@@ -26,7 +26,7 @@ Ctrl+C closes open paper positions at the current price, so the trade log is com
 
 ## Strategies
 
-`STRATEGIES=early,mcap` runs both side by side, each with its own paper balance, positions,
+`STRATEGIES=early,mcap,copy` runs them side by side, each with its own paper balance, positions,
 risk limits and `data/trades_<name>.csv`:
 
 | | early | mcap |
@@ -38,6 +38,12 @@ risk limits and `data/trades_<name>.csv`:
 | TP / SL / max hold | +50% / -25% / 5 min | +100% / -30% / 30 min |
 
 All values are in `.env` (`MCAP_*` for the mcap strategy).
+
+**copy** mirrors the pump.fun bonding-curve trades of the wallets in `COPY_WALLETS`: it buys
+`COPY_BUY_SIZE_SOL` when a leader buys, and sells the same share of the position when the leader
+sells (40% of their bag -> 40% of ours). A 50% stop loss and 1 h max hold are safety nets.
+Not covered yet: leader trades on PumpSwap (graduated tokens); a copied token that graduates is
+sold at graduation.
 
 ## Telegram
 
