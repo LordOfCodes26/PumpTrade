@@ -1,0 +1,70 @@
+// Open positions, exit rules and a CSV trade log.
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import type { Config } from "./config";
+import type { TradeEvent } from "./pump/events";
+
+const TRADE_LOG = "data/trades.csv";
+
+export class Position {
+  readonly openedAt = Date.now();
+
+  constructor(
+    readonly mint: string,
+    readonly symbol: string,
+    readonly tokens: bigint,
+    readonly costSol: number,
+    public state: TradeEvent, // latest curve state seen for this mint
+    readonly reason: string,
+  ) {}
+
+  holdSec(): number {
+    return (Date.now() - this.openedAt) / 1000;
+  }
+}
+
+const csv = (v: string | number) => (/[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
+
+export class Tracker {
+  positions = new Map<string, Position>();
+  closed = 0;
+  wins = 0;
+  realizedSol = 0;
+
+  constructor(private cfg: Config) {
+    mkdirSync("data", { recursive: true });
+    if (!existsSync(TRADE_LOG)) {
+      writeFileSync(TRADE_LOG, "closed_at,mint,symbol,cost_sol,proceeds_sol,pnl_sol,pnl_pct,hold_sec,entry_reason,exit_reason\n");
+    }
+  }
+
+  exitReason(pos: Position, valueSol: number, graduated: boolean): string | null {
+    const pct = (valueSol / pos.costSol - 1) * 100;
+    const p = `${pct >= 0 ? "+" : ""}${pct.toFixed(0)}%`;
+    if (graduated) return `graduated ${p}`;
+    if (pct >= this.cfg.takeProfitPct) return `take profit ${p}`;
+    if (pct <= -this.cfg.stopLossPct) return `stop loss ${p}`;
+    if (pos.holdSec() >= this.cfg.maxHoldSec) return `max hold ${p}`;
+    return null;
+  }
+
+  close(pos: Position, proceedsSol: number, reason: string): number {
+    this.positions.delete(pos.mint);
+    const pnl = proceedsSol - pos.costSol;
+    this.closed++;
+    if (pnl > 0) this.wins++;
+    this.realizedSol += pnl;
+    const row = [
+      new Date().toISOString().slice(0, 19) + "Z", pos.mint, pos.symbol,
+      pos.costSol.toFixed(4), proceedsSol.toFixed(4), pnl.toFixed(4),
+      ((proceedsSol / pos.costSol - 1) * 100).toFixed(1), pos.holdSec().toFixed(0), pos.reason, reason,
+    ];
+    appendFileSync(TRADE_LOG, row.map(csv).join(",") + "\n");
+    return pnl;
+  }
+
+  summary(): string {
+    const wr = this.closed ? `${((this.wins / this.closed) * 100).toFixed(0)}%` : "-";
+    const r = this.realizedSol;
+    return `closed=${this.closed} win_rate=${wr} realized=${r >= 0 ? "+" : ""}${r.toFixed(4)} SOL open=${this.positions.size}`;
+  }
+}
