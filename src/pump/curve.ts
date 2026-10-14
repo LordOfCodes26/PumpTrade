@@ -28,3 +28,8 @@ export function curveProgress(realTokenReserves: bigint): number {
 
 export const toSol = (lamports: bigint): number => Number(lamports) / Number(LAMPORTS_PER_SOL);
 export const toLamports = (sol: number): bigint => BigInt(Math.round(sol * Number(LAMPORTS_PER_SOL)));
+
+/** Market cap in SOL (spot price x 1B token supply). A fresh curve starts at ~28 SOL. */
+export function mcapSol(vSol: bigint, vToken: bigint): number {
+  return priceSol(vSol, vToken) * 1_000_000_000;
+}

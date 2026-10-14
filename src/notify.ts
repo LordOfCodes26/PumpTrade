@@ -80,44 +80,66 @@ export class Notifier {
   }
 }
 
+/** One strategy's book as shown in Telegram. */
+export interface BookView {
+  name: string;
+  stats: Stats;
+  balanceSol: number; // free cash
+  equitySol: number; // cash + open positions at current value
+  startBalanceSol: number;
+  todayPnlSol: number;
+  open: number;
+  maxOpen: number;
+}
+
+const tag = (strategy: string) => `<b>[${esc(strategy)}]</b>`;
+const pf = (s: Stats) => (Number.isFinite(s.profitFactor) ? s.profitFactor.toFixed(2) : "-");
+const winRate = (s: Stats) => (s.n ? `${s.winRate.toFixed(0)}%` : "-");
+
 export const msg = {
-  started: (balanceSol: number) =>
-    `🤖 <b>PumpBot started</b> (📝 paper trading, simulated)\nBalance: ${balanceSol.toFixed(2)} SOL`,
+  started: (strategies: string[], balanceSol: number) =>
+    `🤖 <b>PumpBot started</b> (📝 paper trading, simulated)\n` +
+    `Strategies: ${strategies.map(esc).join(", ")} · ${balanceSol.toFixed(2)} SOL each`,
 
-  buy: (symbol: string, mint: string, sol: number, reason: string) =>
-    `🟢 <b>BUY</b> ${coinLink(mint, symbol)}  ${sol.toFixed(3)} SOL\n${esc(reason)}`,
+  buy: (strategy: string, symbol: string, mint: string, sol: number, reason: string) =>
+    `🟢 ${tag(strategy)} <b>BUY</b> ${coinLink(mint, symbol)}  ${sol.toFixed(3)} SOL\n${esc(reason)}`,
 
-  sell: (symbol: string, mint: string, pnlSol: number, pnlPct: number, reason: string, holdSec: number, balanceSol: number) =>
-    `${pnlSol > 0 ? "✅" : "🔴"} <b>SELL</b> ${coinLink(mint, symbol)}  <b>${sign(pnlPct, 1)}%</b> (${sign(pnlSol, 4)} SOL)\n` +
-    `${esc(reason)}, held ${holdSec.toFixed(0)}s · balance ${balanceSol.toFixed(4)} SOL`,
+  sell: (strategy: string, symbol: string, mint: string, pnlSol: number, pnlPct: number, reason: string, holdSec: number, balanceSol: number) =>
+    `${pnlSol > 0 ? "✅" : "🔴"} ${tag(strategy)} <b>SELL</b> ${coinLink(mint, symbol)}  <b>${sign(pnlPct, 1)}%</b> (${sign(pnlSol, 4)} SOL)\n` +
+    `${esc(reason)}, held ${fmtDuration(holdSec)} · balance ${balanceSol.toFixed(4)} SOL`,
 
-  summary: (title: string, s: Stats, balanceSol: number, openPositions: number) => {
-    const lines = [
-      `📊 <b>${esc(title)}</b> (📝 paper)`,
-      `Trades: ${s.n} · Win rate: ${s.n ? s.winRate.toFixed(0) + "%" : "-"}`,
-      `PnL: <b>${sign(s.pnlSol, 4)} SOL</b> · Profit factor: ${Number.isFinite(s.profitFactor) ? s.profitFactor.toFixed(2) : "-"}`,
-      `Balance: ${balanceSol.toFixed(4)} SOL · Open: ${openPositions}`,
-    ];
-    if (s.best) lines.push(`Best: ${coinLink(s.best.mint, s.best.symbol)} ${sign(s.best.pnlPct, 1)}%`);
-    if (s.worst && s.n > 1) lines.push(`Worst: ${coinLink(s.worst.mint, s.worst.symbol)} ${sign(s.worst.pnlPct, 1)}%`);
-    return lines.join("\n");
-  },
+  summary: (title: string, books: BookView[]) =>
+    `📊 <b>${esc(title)}</b> (📝 paper)\n` +
+    books
+      .map((b) => {
+        const s = b.stats;
+        const lines = [
+          `${tag(b.name)} ${s.n} trades · ${winRate(s)} wins · <b>${sign(s.pnlSol, 4)} SOL</b> · PF ${pf(s)}`,
+          `   equity ${b.equitySol.toFixed(4)} SOL · open ${b.open}`,
+        ];
+        if (s.best) lines.push(`   best ${coinLink(s.best.mint, s.best.symbol)} ${sign(s.best.pnlPct, 1)}%`);
+        if (s.worst && s.n > 1) lines.push(`   worst ${coinLink(s.worst.mint, s.worst.symbol)} ${sign(s.worst.pnlPct, 1)}%`);
+        return lines.join("\n");
+      })
+      .join("\n"),
 
-  status: (o: { paused: boolean; uptimeSec: number; balanceSol: number; startBalanceSol: number; todayPnlSol: number; open: number; maxOpen: number; watching: number; session: Stats }) =>
+  status: (o: { paused: boolean; uptimeSec: number; watching: number; books: BookView[] }) =>
     [
-      `${o.paused ? "⏸ <b>Paused</b> (no new entries)" : "▶️ <b>Running</b>"} · 📝 paper · up ${fmtDuration(o.uptimeSec)}`,
-      `Equity: <b>${o.balanceSol.toFixed(4)} SOL</b> (${sign(o.balanceSol - o.startBalanceSol, 4)} since start, incl. open)`,
-      `Today: ${sign(o.todayPnlSol, 4)} SOL · Session: ${o.session.n} trades, ${o.session.n ? o.session.winRate.toFixed(0) + "% wins" : "-"}`,
-      `Open positions: ${o.open}/${o.maxOpen} · Watching ${o.watching} new tokens`,
+      `${o.paused ? "⏸ <b>Paused</b> (no new entries)" : "▶️ <b>Running</b>"} · 📝 paper · up ${fmtDuration(o.uptimeSec)} · watching ${o.watching} tokens`,
+      ...o.books.map(
+        (b) =>
+          `${tag(b.name)} equity <b>${b.equitySol.toFixed(4)} SOL</b> (${sign(b.equitySol - b.startBalanceSol, 4)})\n` +
+          `   today ${sign(b.todayPnlSol, 4)} · ${b.stats.n} trades, ${winRate(b.stats)} wins · open ${b.open}/${b.maxOpen}`,
+      ),
     ].join("\n"),
 
-  positions: (ps: { symbol: string; mint: string; costSol: number; valueSol: number; holdSec: number }[]) =>
+  positions: (ps: { strategy: string; symbol: string; mint: string; costSol: number; valueSol: number; holdSec: number }[]) =>
     ps.length
       ? `📂 <b>Open positions</b>\n` +
         ps
           .map((p) => {
             const pct = (p.valueSol / p.costSol - 1) * 100;
-            return `${pct >= 0 ? "🟢" : "🔴"} ${coinLink(p.mint, p.symbol)} ${sign(pct, 1)}% (${sign(p.valueSol - p.costSol, 4)} SOL) · ${fmtDuration(p.holdSec)}`;
+            return `${pct >= 0 ? "🟢" : "🔴"} ${tag(p.strategy)} ${coinLink(p.mint, p.symbol)} ${sign(pct, 1)}% (${sign(p.valueSol - p.costSol, 4)} SOL) · ${fmtDuration(p.holdSec)}`;
           })
           .join("\n")
       : "📂 No open positions.",
@@ -126,7 +148,11 @@ export const msg = {
     ts.length
       ? `🧾 <b>Last ${ts.length} trades</b>\n` +
         ts
-          .map((t) => `${t.pnlSol > 0 ? "✅" : "🔴"} ${coinLink(t.mint, t.symbol)} <b>${sign(t.pnlPct, 1)}%</b> · ${esc(t.exit)} · ${new Date(t.closedAt).toISOString().slice(11, 16)} UTC`)
+          .map(
+            (t) =>
+              `${t.pnlSol > 0 ? "✅" : "🔴"} ${tag(t.strategy)} ${coinLink(t.mint, t.symbol)} <b>${sign(t.pnlPct, 1)}%</b> · ` +
+              `${esc(t.exit)} · ${new Date(t.closedAt).toISOString().slice(11, 16)} UTC`,
+          )
           .join("\n")
       : "🧾 No closed trades yet.",
 
@@ -136,6 +162,7 @@ export const msg = {
       .map(([name, c]) => `/${name} - ${esc(c.description)}${c.ownerOnly ? " (owner)" : ""}`)
       .join("\n"),
 
-  stopped: (s: Stats, balanceSol: number) =>
-    `🛑 <b>PumpBot stopped</b>\n${s.n} trades this session · PnL ${sign(s.pnlSol, 4)} SOL · balance ${balanceSol.toFixed(4)} SOL`,
+  stopped: (books: BookView[]) =>
+    `🛑 <b>PumpBot stopped</b>\n` +
+    books.map((b) => `${tag(b.name)} ${b.stats.n} trades · ${sign(b.stats.pnlSol, 4)} SOL · balance ${b.balanceSol.toFixed(4)} SOL`).join("\n"),
 };

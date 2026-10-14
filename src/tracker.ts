@@ -1,9 +1,7 @@
 // Open positions, exit rules and a CSV trade log.
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
-import type { Config } from "./config";
+import type { StrategyParams } from "./config";
 import type { TradeEvent } from "./pump/events";
-
-const TRADE_LOG = "data/trades.csv";
 
 export class Position {
   readonly openedAt = Date.now();
@@ -28,6 +26,7 @@ export interface ClosedTrade {
   pnlSol: number;
   pnlPct: number;
   exit: string; // exit type, e.g. "stop loss"
+  strategy: string;
   closedAt: number;
 }
 
@@ -48,11 +47,13 @@ export class Tracker {
   wins = 0;
   realizedSol = 0;
   history: ClosedTrade[] = [];
+  readonly logPath: string;
 
-  constructor(private cfg: Config) {
+  constructor(private p: StrategyParams) {
+    this.logPath = `data/trades_${p.name}.csv`;
     mkdirSync("data", { recursive: true });
-    if (!existsSync(TRADE_LOG)) {
-      writeFileSync(TRADE_LOG, "closed_at,mint,symbol,cost_sol,proceeds_sol,pnl_sol,pnl_pct,hold_sec,entry_reason,exit_reason\n");
+    if (!existsSync(this.logPath)) {
+      writeFileSync(this.logPath, "closed_at,mint,symbol,cost_sol,proceeds_sol,pnl_sol,pnl_pct,hold_sec,entry_reason,exit_reason\n");
     }
   }
 
@@ -60,9 +61,9 @@ export class Tracker {
     const pct = (valueSol / pos.costSol - 1) * 100;
     const p = `${pct >= 0 ? "+" : ""}${pct.toFixed(0)}%`;
     if (graduated) return `graduated ${p}`;
-    if (pct >= this.cfg.takeProfitPct) return `take profit ${p}`;
-    if (pct <= -this.cfg.stopLossPct) return `stop loss ${p}`;
-    if (pos.holdSec() >= this.cfg.maxHoldSec) return `max hold ${p}`;
+    if (pct >= this.p.takeProfitPct) return `take profit ${p}`;
+    if (pct <= -this.p.stopLossPct) return `stop loss ${p}`;
+    if (pos.holdSec() >= this.p.maxHoldSec) return `max hold ${p}`;
     return null;
   }
 
@@ -75,14 +76,14 @@ export class Tracker {
     const pnlPct = (proceedsSol / pos.costSol - 1) * 100;
     this.history.push({
       mint: pos.mint, symbol: pos.symbol, pnlSol: pnl, pnlPct,
-      exit: reason.replace(/\s*[+-]\d+%$/, ""), closedAt: Date.now(),
+      exit: reason.replace(/\s*[+-]\d+%$/, ""), strategy: this.p.name, closedAt: Date.now(),
     });
     const row = [
       new Date().toISOString().slice(0, 19) + "Z", pos.mint, pos.symbol,
       pos.costSol.toFixed(4), proceedsSol.toFixed(4), pnl.toFixed(4),
       pnlPct.toFixed(1), pos.holdSec().toFixed(0), pos.reason, reason,
     ];
-    appendFileSync(TRADE_LOG, row.map(csv).join(",") + "\n");
+    appendFileSync(this.logPath, row.map(csv).join(",") + "\n");
     return pnl;
   }
 

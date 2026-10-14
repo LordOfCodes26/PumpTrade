@@ -1,7 +1,7 @@
-// Summarize a paper-trading log.
-//   npm run analyze                 # data/trades.csv
-//   npm run analyze -- other.csv
-import { readFileSync } from "node:fs";
+// Summarize paper-trading logs.
+//   npm run analyze                 # every data/trades_<strategy>.csv
+//   npm run analyze -- some.csv
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 
 interface Trade {
   pnlSol: number;
@@ -11,6 +11,7 @@ interface Trade {
   ageSec: number; // token age at entry
   buyers: number;
   inflowSol: number;
+  mcapSol: number; // market cap at entry (newer logs only)
 }
 
 function parseCsv(text: string): string[][] {
@@ -39,6 +40,7 @@ function load(path: string): Trade[] {
     const entry = r[col("entry_reason")];
     // entry reason looks like "15 buys / 15 buyers / +3.81 SOL in 6s"
     const m = entry.match(/(\d+) buyers \/ ([+-][\d.]+) SOL in (\d+)s/);
+    const mc = entry.match(/mcap (\d+) SOL/);
     return {
       pnlSol: Number(r[col("pnl_sol")]),
       pnlPct: Number(r[col("pnl_pct")]),
@@ -47,6 +49,7 @@ function load(path: string): Trade[] {
       buyers: m ? Number(m[1]) : NaN,
       inflowSol: m ? Number(m[2]) : NaN,
       ageSec: m ? Number(m[3]) : NaN,
+      mcapSol: mc ? Number(mc[1]) : NaN,
     };
   });
 }
@@ -94,16 +97,20 @@ function bucket(ts: Trade[], key: (t: Trade) => number, edges: number[], unit: s
   return out;
 }
 
-const path = process.argv[2] ?? "data/trades.csv";
-const trades = load(path);
-if (!trades.length) {
-  console.log(`no trades in ${path}`);
-  process.exit(0);
+function report(path: string): void {
+  const trades = load(path);
+  if (!trades.length) return void console.log(`\n${path}: no trades yet`);
+  table(`${path}: overall`, [["all", trades]]);
+  table("by exit", [...new Set(trades.map((t) => t.exit))].map((e) => [e, trades.filter((t) => t.exit === e)]));
+  table("by token age at entry", bucket(trades, (t) => t.ageSec, [10, 60, 300, 900], "s"));
+  table("by unique buyers at entry", bucket(trades, (t) => t.buyers, [10, 25, 50], ""));
+  table("by net SOL inflow at entry", bucket(trades, (t) => t.inflowSol, [3, 5, 10, 20], " SOL"));
+  if (trades.some((t) => !Number.isNaN(t.mcapSol))) table("by market cap at entry", bucket(trades, (t) => t.mcapSol, [40, 60, 75, 90], " SOL"));
 }
 
-table(`${path}: overall`, [["all", trades]]);
-table("by exit", [...new Set(trades.map((t) => t.exit))].map((e) => [e, trades.filter((t) => t.exit === e)]));
-table("by token age at entry", bucket(trades, (t) => t.ageSec, [10, 20, 40], "s"));
-table("by unique buyers at entry", bucket(trades, (t) => t.buyers, [10, 15, 25], ""));
-table("by net SOL inflow at entry", bucket(trades, (t) => t.inflowSol, [3, 5, 10], " SOL"));
+const paths = process.argv.length > 2
+  ? process.argv.slice(2)
+  : existsSync("data") ? readdirSync("data").filter((f) => /^trades_[a-z]+\.csv$/.test(f)).map((f) => `data/${f}`) : [];
+if (!paths.length) console.log("no trade logs found (data/trades_<strategy>.csv)");
+for (const p of paths) report(p);
 console.log("\nPF = profit factor (gross wins / gross losses); > 1 means profitable.");

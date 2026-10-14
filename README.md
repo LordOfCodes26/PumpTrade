@@ -16,13 +16,28 @@ cp .env.example .env   # then edit settings
 
 ```bash
 npm run watch        # print live launches, trades, graduations
-npm start            # paper trade; results go to data/trades.csv
+npm start            # paper trade; results go to data/trades_<strategy>.csv
 npm start -- -v      # also log why tokens were skipped
-npm run analyze      # win rate, PnL and profit factor by exit and entry conditions
+npm run analyze      # per strategy: win rate, PnL, profit factor by exit and entry conditions
 npm run typecheck
 ```
 
 Ctrl+C closes open paper positions at the current price, so the trade log is complete.
+
+## Strategies
+
+`STRATEGIES=early,mcap` runs both side by side, each with its own paper balance, positions,
+risk limits and `data/trades_<name>.csv`:
+
+| | early | mcap |
+|---|---|---|
+| Entry age | 5-60 s | 2-30 min |
+| Entry market cap | any | 60-90 SOL (~2-3x launch) |
+| Unique buyers | >= 6 | >= 25 |
+| Creator sold | ignored | skip token |
+| TP / SL / max hold | +50% / -25% / 5 min | +100% / -30% / 30 min |
+
+All values are in `.env` (`MCAP_*` for the mcap strategy).
 
 ## Telegram
 

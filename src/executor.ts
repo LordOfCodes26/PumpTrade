@@ -1,5 +1,4 @@
 // Order execution. Only paper (simulated) fills for now; live trading will use OnlinePumpSdk.
-import type { Config } from "./config";
 import { solOutForTokens, toLamports, toSol, tokensOutForSol } from "./pump/curve";
 import type { TradeEvent } from "./pump/events";
 
@@ -7,12 +6,12 @@ import type { TradeEvent } from "./pump/events";
 export class PaperExecutor {
   balanceSol: number;
 
-  constructor(private cfg: Config) {
-    this.balanceSol = cfg.paperStartBalanceSol;
+  constructor(startBalanceSol: number, private slippageBps: number) {
+    this.balanceSol = startBalanceSol;
   }
 
   private haircut(amount: bigint): bigint {
-    return (amount * BigInt(10_000 - this.cfg.paperSlippageBps)) / 10_000n;
+    return (amount * BigInt(10_000 - this.slippageBps)) / 10_000n;
   }
 
   buy(state: TradeEvent, sol: number): bigint {
