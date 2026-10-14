@@ -68,7 +68,7 @@ export class Strategy {
     const inflow = `${w.netInflowSol >= 0 ? "+" : ""}${w.netInflowSol.toFixed(2)}`;
     return {
       enter: true,
-      reason: `${w.buys} buys / ${w.buyers.size} buyers / ${inflow} SOL in ${w.ageSec().toFixed(0)}s · mcap ${mcap.toFixed(0)} SOL`,
+      reason: `${w.buys} buys / ${w.buyers.size} buyers / ${inflow} SOL in ${w.ageSec().toFixed(0)}s · mcap ${mcap.toFixed(0)} SOL${w.devSold ? " · dev sold" : ""}`,
     };
   }
 }

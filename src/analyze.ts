@@ -12,6 +12,7 @@ interface Trade {
   buyers: number;
   inflowSol: number;
   mcapSol: number; // market cap at entry (newer logs only)
+  devSold: boolean;
 }
 
 function parseCsv(text: string): string[][] {
@@ -50,6 +51,7 @@ function load(path: string): Trade[] {
       inflowSol: m ? Number(m[2]) : NaN,
       ageSec: m ? Number(m[3]) : NaN,
       mcapSol: mc ? Number(mc[1]) : NaN,
+      devSold: entry.includes("dev sold"),
     };
   });
 }
@@ -105,7 +107,8 @@ function report(path: string): void {
   table("by token age at entry", bucket(trades, (t) => t.ageSec, [10, 60, 300, 900], "s"));
   table("by unique buyers at entry", bucket(trades, (t) => t.buyers, [10, 25, 50], ""));
   table("by net SOL inflow at entry", bucket(trades, (t) => t.inflowSol, [3, 5, 10, 20], " SOL"));
-  if (trades.some((t) => !Number.isNaN(t.mcapSol))) table("by market cap at entry", bucket(trades, (t) => t.mcapSol, [40, 60, 75, 90], " SOL"));
+  if (trades.some((t) => !Number.isNaN(t.mcapSol))) table("by market cap at entry", bucket(trades, (t) => t.mcapSol, [40, 60, 90, 120], " SOL"));
+  table("by creator sold before entry", [["creator sold", trades.filter((t) => t.devSold)], ["creator holding", trades.filter((t) => !t.devSold)]]);
 }
 
 const paths = process.argv.length > 2
