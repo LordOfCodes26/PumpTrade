@@ -18,6 +18,7 @@ cp .env.example .env   # then edit settings
 npm run watch        # print live launches, trades, graduations
 npm start            # paper trade; results go to data/trades_<strategy>.csv
 npm start -- -v      # also log why tokens were skipped
+npm run leader       # leader picks vs skipped tokens (from data/snapshots.csv)
 npm run analyze      # per strategy: win rate, PnL, profit factor by exit and entry conditions
 npm run typecheck
 ```
@@ -26,7 +27,7 @@ Ctrl+C closes open paper positions at the current price, so the trade log is com
 
 ## Strategies
 
-`STRATEGIES=early,mcap,copy` runs them side by side, each with its own paper balance, positions,
+`STRATEGIES=early,mcap,copy,revival` runs them side by side, each with its own paper balance, positions,
 risk limits and `data/trades_<name>.csv`:
 
 | | early | mcap |
@@ -44,6 +45,17 @@ All values are in `.env` (`MCAP_*` for the mcap strategy).
 sells (40% of their bag -> 40% of ours). A 50% stop loss and 1 h max hold are safety nets.
 Not covered yet: leader trades on PumpSwap (graduated tokens); a copied token that graduates is
 sold at graduation.
+
+**revival** buys tokens at least 10 minutes old when their market cap climbs back through
+45 SOL (max 52), stops out at 30 SOL, and takes profit at 300 SOL, the pattern the copied leader
+wallet trades.
+
+## Snapshots: why does the leader pick a token?
+
+Every token that crosses `SNAPSHOT_MCAP_SOL` (45) is recorded in `data/snapshots.csv` an hour
+later: age, distance from its high, 5-minute volume, buyers, creator sold, whether a leader
+bought it, and its 1-hour outcome. `npm run leader` compares leader picks with skipped tokens,
+and tokens that ran with tokens that died.
 
 ## Telegram
 

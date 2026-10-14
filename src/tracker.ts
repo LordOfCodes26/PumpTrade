@@ -1,6 +1,7 @@
 // Open positions, exit rules and a CSV trade log.
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import type { StrategyParams } from "./config";
+import { mcapSol } from "./pump/curve";
 import type { TradeEvent } from "./pump/events";
 
 export class Position {
@@ -61,6 +62,9 @@ export class Tracker {
     const pct = (valueSol / pos.costSol - 1) * 100;
     const p = `${pct >= 0 ? "+" : ""}${pct.toFixed(0)}%`;
     if (graduated) return `graduated ${p}`;
+    const mcap = mcapSol(pos.state.virtualSolReserves, pos.state.virtualTokenReserves);
+    if (this.p.takeProfitMcapSol && mcap >= this.p.takeProfitMcapSol) return `take profit ${p}`;
+    if (this.p.stopMcapSol && mcap <= this.p.stopMcapSol) return `stop loss ${p}`;
     if (this.p.takeProfitPct && pct >= this.p.takeProfitPct) return `take profit ${p}`;
     if (this.p.stopLossPct && pct <= -this.p.stopLossPct) return `stop loss ${p}`;
     if (this.p.maxHoldSec && pos.holdSec() >= this.p.maxHoldSec) return `max hold ${p}`;

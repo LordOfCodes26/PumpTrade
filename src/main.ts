@@ -7,10 +7,12 @@ import { loadConfig, type Config, type StrategyParams } from "./config";
 import { PaperExecutor } from "./executor";
 import { streamEvents } from "./listener";
 import { log } from "./log";
+import { Market, type MintState } from "./market";
 import { msg, Notifier, type BookView } from "./notify";
 import { curveProgress, mcapSol, priceSol, toSol } from "./pump/curve";
 import type { CompleteEvent, CreateEvent, PumpEvent, TradeEvent } from "./pump/events";
 import { RiskManager } from "./risk";
+import { SnapshotRecorder } from "./snapshots";
 import { Strategy, TokenWatch } from "./strategy";
 import { Position, Tracker } from "./tracker";
 
@@ -22,6 +24,8 @@ class Book {
   readonly tracker: Tracker;
   /** copy strategy: token balance each leader built up while we watched, per mint */
   readonly leaderTokens = new Map<string, bigint>();
+  /** revival strategy: tokens already entered this run (one entry per token) */
+  readonly entered = new Set<string>();
 
   constructor(readonly p: StrategyParams, slippageBps: number) {
     this.strategy = new Strategy(p);
@@ -59,6 +63,9 @@ export class Bot {
   readonly books: Book[];
   private watching = new Map<string, TokenWatch>();
   private readonly watchSec: number;
+  readonly market = new Market();
+  private readonly snapshots: SnapshotRecorder | null;
+  private readonly leaders: Set<string>;
   readonly notifier: Notifier;
   readonly startedAt = Date.now();
   paused = false; // set by /pause: no new entries, open positions still exit
@@ -67,6 +74,15 @@ export class Bot {
     this.books = cfg.strategies.map((p) => new Book(p, cfg.paperSlippageBps));
     this.watchSec = Math.max(60, ...cfg.strategies.map((p) => p.maxAgeSec));
     this.notifier = new Notifier(cfg.telegramBotToken, cfg.telegramChatId);
+    this.leaders = new Set(cfg.strategies.flatMap((p) => [...p.copyWallets]));
+    const rev = cfg.strategies.find((p) => p.kind === "revival");
+    this.snapshots = cfg.snapshotMcapSol
+      ? new SnapshotRecorder(this.market, cfg.snapshotMcapSol, rev?.takeProfitMcapSol || 300, rev?.stopMcapSol || 30)
+      : null;
+  }
+
+  private symbolFor(mint: string): string {
+    return this.market.get(mint)?.create?.symbol ?? this.watching.get(mint)?.create.symbol ?? `${mint.slice(0, 4)}…${mint.slice(-4)}`;
   }
 
   onEvent(sig: string, ev: PumpEvent): void {
@@ -77,9 +93,16 @@ export class Bot {
 
   private onCreate(sig: string, ev: CreateEvent): void {
     this.watching.set(ev.mint, new TokenWatch(ev, sig));
+    this.market.onCreate(ev);
   }
 
   private onTrade(sig: string, t: TradeEvent): void {
+    if (t.solQuoted && !t.mayhem) {
+      const s = this.market.onTrade(t);
+      if (t.isBuy && this.leaders.has(t.user)) this.snapshots?.onLeaderBuy(t.mint); // before onTrade: it may be the crossing
+      this.snapshots?.onTrade(s);
+      for (const book of this.books) if (book.p.kind === "revival") this.checkRevival(book, s, t);
+    }
     for (const book of this.books) {
       const pos = book.tracker.positions.get(t.mint);
       if (pos) {
@@ -106,6 +129,21 @@ export class Bot {
     }
   }
 
+  /** revival strategy: an older token just climbed through the entry market cap. */
+  private checkRevival(book: Book, s: MintState, t: TradeEvent): void {
+    const p = book.p;
+    if (!(s.prevMcap < p.entryMcapSol && s.mcap >= p.entryMcapSol)) return;
+    if (book.entered.has(s.mint) || book.tracker.positions.has(s.mint)) return;
+    if (p.maxMcapSol && s.mcap > p.maxMcapSol) return void log.debug(`[${book.name}] skip ${this.symbolFor(s.mint)}: jumped to ${s.mcap.toFixed(0)} SOL`);
+    const age = this.market.ageSec(s);
+    if (age.sec < p.minAgeSec) return;
+    book.entered.add(s.mint);
+    const r = this.market.recent(s);
+    const ageText = `${age.exact ? "" : ">"}${Math.round(age.sec / 60)}m`;
+    this.enter(book, this.symbolFor(s.mint), t,
+      `revival · age ${ageText} · mcap ${s.mcap.toFixed(0)} SOL (high ${s.athMcap.toFixed(0)}) · 5m buy ${r.buySol.toFixed(1)}/sell ${r.sellSol.toFixed(1)} SOL`);
+  }
+
   /** copy strategy: a leader wallet traded on a bonding curve. */
   private onLeaderTrade(book: Book, t: TradeEvent): void {
     const key = `${t.user}:${t.mint}`;
@@ -113,7 +151,7 @@ export class Bot {
     const sol = toSol(t.solAmount);
     const mcap = mcapSol(t.virtualSolReserves, t.virtualTokenReserves);
     const who = `${t.user.slice(0, 4)}…${t.user.slice(-4)}`;
-    const symbol = this.watching.get(t.mint)?.create.symbol ?? `${t.mint.slice(0, 4)}…${t.mint.slice(-4)}`;
+    const symbol = this.symbolFor(t.mint);
     if (t.isBuy) {
       book.leaderTokens.set(key, held + t.tokenAmount);
       if (book.tracker.positions.has(t.mint)) return; // already following this token; don't add
@@ -188,6 +226,8 @@ export class Bot {
 
   housekeeping(): void {
     for (const [mint, w] of this.watching) if (w.ageSec() > this.watchSec) this.watching.delete(mint);
+    this.market.prune((mint) => this.snapshots?.isPending(mint) || this.books.some((b) => b.tracker.positions.has(mint)));
+    this.snapshots?.flush();
     for (const book of this.books) {
       for (const pos of [...book.tracker.positions.values()]) this.checkExit(book, pos); // time exits for quiet tokens
     }
@@ -197,7 +237,7 @@ export class Bot {
     for (const book of this.books) {
       log.info(`[stats] [${book.name}] ${book.tracker.summary()} balance=${book.executor.balanceSol.toFixed(4)} SOL`);
     }
-    log.info(`[stats] watching=${this.watching.size}`);
+    log.info(`[stats] watching=${this.watching.size} tracked=${this.market.size} snapshots_pending=${this.snapshots?.pendingCount ?? 0}`);
   }
 
   /** Telegram commands. Read-only ones are open to everyone in the bot's chats. */
@@ -269,6 +309,7 @@ export class Bot {
       for (const pos of [...book.tracker.positions.values()]) this.checkExit(book, pos, false, "shutdown");
       log.info(`[final] [${book.name}] ${book.tracker.summary()} balance=${book.executor.balanceSol.toFixed(4)} SOL`);
     }
+    this.snapshots?.flush(true);
     this.notifier.send(msg.stopped(this.books.map((b) => b.view())));
     await this.notifier.drain();
   }

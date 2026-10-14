@@ -6,6 +6,7 @@
     "start": "tsx src/main.ts",
     "watch": "tsx src/main.ts --watch",
     "analyze": "tsx src/analyze.ts",
+    "leader": "tsx src/leader-report.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

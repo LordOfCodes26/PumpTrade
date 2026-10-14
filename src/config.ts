@@ -13,7 +13,9 @@ const str = (name: string, def = ""): string => (process.env[name] ?? def).split
 /** Entry, exit and sizing rules for one strategy. Each strategy paper-trades its own balance. */
 export interface StrategyParams {
   name: string;
-  kind: "filter" | "copy"; // filter = entry rules on new tokens; copy = mirror leader wallets
+  // filter = entry rules on new tokens; copy = mirror leader wallets;
+  // revival = buy any older token when its market cap crosses entryMcapSol upward
+  kind: "filter" | "copy" | "revival";
   copyWallets: Set<string>;
   copyMinBuySol: number; // ignore leader buys smaller than this
   // entry
@@ -22,6 +24,7 @@ export interface StrategyParams {
   minBuys: number;
   minUniqueBuyers: number;
   minNetSolInflow: number;
+  entryMcapSol: number; // revival: buy when market cap crosses this upward
   minMcapSol: number; // 0 = no limit
   maxMcapSol: number; // 0 = no limit
   maxCurveProgress: number; // reject for good once the curve is further along than this
@@ -31,6 +34,8 @@ export interface StrategyParams {
   takeProfitPct: number;
   stopLossPct: number;
   maxHoldSec: number;
+  stopMcapSol: number; // exit when market cap falls to this
+  takeProfitMcapSol: number; // exit when market cap reaches this
   // sizing / risk
   paperStartBalanceSol: number;
   buySizeSol: number;
@@ -39,7 +44,10 @@ export interface StrategyParams {
 }
 
 export function loadConfig() {
-  const filter = { kind: "filter" as const, copyWallets: new Set<string>(), copyMinBuySol: 0 };
+  const filter = {
+    kind: "filter" as const, copyWallets: new Set<string>(), copyMinBuySol: 0,
+    entryMcapSol: 0, stopMcapSol: 0, takeProfitMcapSol: 0,
+  };
   const shared = {
     paperStartBalanceSol: num("PAPER_START_BALANCE_SOL", 5),
     buySizeSol: num("BUY_SIZE_SOL", 0.1),
@@ -93,6 +101,9 @@ export function loadConfig() {
     kind: "copy",
     copyWallets: new Set(str("COPY_WALLETS").split(",").map((s) => s.trim()).filter(Boolean)),
     copyMinBuySol: num("COPY_MIN_BUY_SOL", 0.2),
+    entryMcapSol: 0,
+    stopMcapSol: 0,
+    takeProfitMcapSol: 0,
     minAgeSec: 0,
     maxAgeSec: 0,
     minBuys: 0,
@@ -105,13 +116,41 @@ export function loadConfig() {
     rejectIfDevSold: false,
     takeProfitPct: num("COPY_TAKE_PROFIT_PCT", 0),
     stopLossPct: num("COPY_STOP_LOSS_PCT", 50),
-    maxHoldSec: num("COPY_MAX_HOLD_SEC", 3600),
+    maxHoldSec: num("COPY_MAX_HOLD_SEC", 0), // leader holds winners for hours
     ...shared,
     buySizeSol: num("COPY_BUY_SIZE_SOL", shared.buySizeSol),
     maxOpenPositions: num("COPY_MAX_OPEN_POSITIONS", 5),
   };
 
-  const all = { early, mcap, copy };
+  // "revival": like the copied leader, buy tokens at least minAgeSec old when they climb back
+  // through ~45 SOL market cap; stop out near the launch level, take profit near graduation.
+  const revival: StrategyParams = {
+    name: "revival",
+    kind: "revival",
+    copyWallets: new Set(),
+    copyMinBuySol: 0,
+    entryMcapSol: num("REVIVAL_ENTRY_MCAP_SOL", 45),
+    minAgeSec: num("REVIVAL_MIN_AGE_SEC", 600),
+    maxAgeSec: 0,
+    minBuys: 0,
+    minUniqueBuyers: 0,
+    minNetSolInflow: 0,
+    minMcapSol: 0,
+    maxMcapSol: num("REVIVAL_MAX_ENTRY_MCAP_SOL", 52), // skip if one big buy jumped far past the trigger
+    maxCurveProgress: 1,
+    maxDevBuySol: Infinity,
+    rejectIfDevSold: false,
+    takeProfitPct: 0,
+    stopLossPct: 0,
+    maxHoldSec: num("REVIVAL_MAX_HOLD_SEC", 6 * 3600),
+    stopMcapSol: num("REVIVAL_STOP_MCAP_SOL", 30),
+    takeProfitMcapSol: num("REVIVAL_TAKE_PROFIT_MCAP_SOL", 300),
+    ...shared,
+    buySizeSol: num("REVIVAL_BUY_SIZE_SOL", shared.buySizeSol),
+    maxOpenPositions: num("REVIVAL_MAX_OPEN_POSITIONS", 10),
+  };
+
+  const all = { early, mcap, copy, revival };
   const names = str("STRATEGIES", "early,mcap").split(",").map((s) => s.trim()).filter(Boolean);
   for (const n of names) if (!(n in all)) throw new Error(`unknown strategy "${n}" in STRATEGIES (have: ${Object.keys(all).join(", ")})`);
 
@@ -120,6 +159,7 @@ export function loadConfig() {
     mode: str("MODE", "paper").toLowerCase(),
     strategies: names.map((n) => all[n as keyof typeof all]),
     paperSlippageBps: num("PAPER_SLIPPAGE_BPS", 200),
+    snapshotMcapSol: num("SNAPSHOT_MCAP_SOL", 45), // 0 disables data/snapshots.csv
 
     telegramBotToken: (process.env.TELEGRAM_BOT_TOKEN || "").trim(),
     telegramChatId: str("TELEGRAM_CHAT_ID"),
