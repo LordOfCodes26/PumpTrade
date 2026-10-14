@@ -27,6 +27,7 @@ export class Notifier {
   private queue: string[] = [];
   private timer: NodeJS.Timeout | null = null;
   private pausedUntil = 0;
+  onChatMigrated?: (newChatId: string) => void;
 
   constructor(private token: string, private chatId: string) {
     if (this.enabled) this.timer = setInterval(() => void this.flush(), SEND_EVERY_MS);
@@ -70,6 +71,13 @@ export class Notifier {
         // Rate limited: put the message back and wait as told.
         this.queue.unshift(text);
         this.pausedUntil = Date.now() + (body.parameters?.retry_after ?? 5) * 1000;
+      } else if (body.parameters?.migrate_to_chat_id) {
+        // The group was upgraded to a supergroup, which has a new id. Follow it and resend.
+        const newId = String(body.parameters.migrate_to_chat_id);
+        log.warn(`telegram group moved to ${newId}; set TELEGRAM_CHAT_ID=${newId} in .env`);
+        this.chatId = newId;
+        this.queue.unshift(text);
+        this.onChatMigrated?.(newId);
       } else {
         log.warn(`telegram: ${body.description ?? body.status}`); // bad chat id, bot not admin...
       }

@@ -281,6 +281,7 @@ function main(): void {
     scheduleDaily();
 
     const chats = new Set([cfg.telegramChatId, cfg.telegramOwnerId].filter(Boolean));
+    bot.notifier.onChatMigrated = (id) => chats.add(id); // keep answering commands in the upgraded group
     void new CommandListener(cfg.telegramBotToken, chats, cfg.telegramOwnerId, bot.commands()).start();
   }
 
