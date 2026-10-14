@@ -18,6 +18,7 @@ cp .env.example .env   # then edit settings
 npm run watch        # print live launches, trades, graduations
 npm start            # paper trade; results go to data/trades.csv
 npm start -- -v      # also log why tokens were skipped
+npm run analyze      # win rate, PnL and profit factor by exit and entry conditions
 npm run typecheck
 ```
 

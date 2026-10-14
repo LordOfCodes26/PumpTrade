@@ -5,6 +5,7 @@
   "scripts": {
     "start": "tsx src/main.ts",
     "watch": "tsx src/main.ts --watch",
+    "analyze": "tsx src/analyze.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
