@@ -34,6 +34,7 @@ export function loadConfig() {
 
     telegramBotToken: (process.env.TELEGRAM_BOT_TOKEN || "").trim(),
     telegramChatId: (process.env.TELEGRAM_CHAT_ID || "").split("#")[0].trim(),
+    telegramOwnerId: (process.env.TELEGRAM_OWNER_ID || "").split("#")[0].trim(), // can /pause and /resume
     telegramTrades: num("TELEGRAM_TRADES", 1) !== 0, // post every buy / sell
     telegramSummaryMin: num("TELEGRAM_SUMMARY_MIN", 60), // 0 disables periodic summaries
   };

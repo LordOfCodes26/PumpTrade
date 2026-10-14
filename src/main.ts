@@ -6,6 +6,7 @@ import { loadConfig, type Config } from "./config";
 import { PaperExecutor } from "./executor";
 import { streamEvents } from "./listener";
 import { log } from "./log";
+import { CommandListener, type Command } from "./commands";
 import { msg, Notifier } from "./notify";
 import { curveProgress, priceSol, toSol } from "./pump/curve";
 import type { CompleteEvent, CreateEvent, PumpEvent, TradeEvent } from "./pump/events";
@@ -20,6 +21,8 @@ class Bot {
   private tracker: Tracker;
   private watching = new Map<string, TokenWatch>();
   readonly notifier: Notifier;
+  readonly startedAt = Date.now();
+  paused = false; // set by /pause: no new entries, open positions still exit
 
   constructor(private cfg: Config) {
     this.strategy = new Strategy(cfg);
@@ -53,6 +56,7 @@ class Bot {
     if (!reason) return;
     w.decided = true;
     if (!enter) return void log.debug(`skip ${w.create.symbol}: ${reason}`);
+    if (this.paused) return void log.info(`signal on ${w.create.symbol} but paused`);
 
     const { ok, why } = this.risk.canOpen(this.tracker.positions.size, this.executor.balanceSol);
     if (!ok) return void log.info(`signal on ${w.create.symbol} but blocked: ${why}`);
@@ -95,6 +99,69 @@ class Bot {
 
   stats(): void {
     log.info(`[stats] ${this.tracker.summary()} balance=${this.executor.balanceSol.toFixed(4)} SOL watching=${this.watching.size}`);
+  }
+
+  /** Telegram commands. Read-only ones are open to everyone in the bot's chats. */
+  commands(): Record<string, Command> {
+    const cmds: Record<string, Command> = {
+      status: {
+        description: "Balance, open positions, today's PnL",
+        run: () =>
+          msg.status({
+            paused: this.paused,
+            uptimeSec: (Date.now() - this.startedAt) / 1000,
+            balanceSol: this.executor.balanceSol + this.openValueSol(),
+            startBalanceSol: this.cfg.paperStartBalanceSol,
+            todayPnlSol: this.risk.realizedToday,
+            open: this.tracker.positions.size,
+            maxOpen: this.cfg.maxOpenPositions,
+            watching: this.watching.size,
+            session: this.tracker.stats(),
+          }),
+      },
+      positions: {
+        description: "Open positions with live PnL",
+        run: () =>
+          msg.positions(
+            [...this.tracker.positions.values()].map((p) => ({
+              symbol: p.symbol, mint: p.mint, costSol: p.costSol,
+              valueSol: this.executor.quoteSell(p.state, p.tokens), holdSec: p.holdSec(),
+            })),
+          ),
+      },
+      trades: { description: "Last 10 closed trades", run: () => msg.trades(this.tracker.history.slice(-10).reverse()) },
+      pnl: {
+        description: "Session stats",
+        run: () => msg.summary("Session", this.tracker.stats(), this.executor.balanceSol, this.tracker.positions.size),
+      },
+      pause: {
+        description: "Stop opening new positions",
+        ownerOnly: true,
+        run: () => {
+          this.paused = true;
+          log.info("paused via Telegram");
+          return "⏸ Paused. No new positions; open ones still exit normally. /resume to continue.";
+        },
+      },
+      resume: {
+        description: "Start opening positions again",
+        ownerOnly: true,
+        run: () => {
+          this.paused = false;
+          log.info("resumed via Telegram");
+          return "▶️ Resumed.";
+        },
+      },
+      help: { description: "List commands", run: () => msg.help(cmds) },
+    };
+    return cmds;
+  }
+
+  /** Current sell value of all open positions (balance only counts closed trades). */
+  private openValueSol(): number {
+    let v = 0;
+    for (const p of this.tracker.positions.values()) v += this.executor.quoteSell(p.state, p.tokens);
+    return v;
   }
 
   postSummary(title: string, sinceMs = 0): void {
@@ -156,10 +223,16 @@ function main(): void {
       }, next - now.getTime());
     };
     scheduleDaily();
+
+    const chats = new Set([cfg.telegramChatId, cfg.telegramOwnerId].filter(Boolean));
+    void new CommandListener(cfg.telegramBotToken, chats, cfg.telegramOwnerId, bot.commands()).start();
   }
 
+  let stopping = false; // signals can arrive twice (e.g. tsx forwards them); shut down once
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.on(signal, () => {
+      if (stopping) return;
+      stopping = true;
       void bot.shutdown().finally(() => process.exit(0));
     });
   }

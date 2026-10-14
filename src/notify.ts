@@ -1,15 +1,27 @@
-// Post bot activity to a Telegram channel. Messages are queued and sent in the background
+// Post bot activity to a Telegram chat. Messages are queued and sent in the background
 // at most once every few seconds (Telegram allows ~20 messages/min per channel); when
 // several are waiting they are combined into one message.
 import { log } from "./log";
-import type { Stats } from "./tracker";
+import type { ClosedTrade, Stats } from "./tracker";
 
 const SEND_EVERY_MS = 3_000;
 const MAX_LEN = 4_000; // Telegram limit is 4096 chars
 
 export const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const sign = (x: number, d: number) => `${x >= 0 ? "+" : ""}${x.toFixed(d)}`;
+const fmtDuration = (sec: number) =>
+  sec < 60 ? `${sec.toFixed(0)}s` : sec < 3600 ? `${Math.floor(sec / 60)}m ${Math.floor(sec % 60)}s` : `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`;
 const coinLink = (mint: string, symbol: string) => `<a href="https://pump.fun/coin/${mint}">${esc(symbol)}</a>`;
+
+/** Call a Telegram Bot API method; resolves with the JSON body (check `ok`). */
+export async function tgCall(token: string, method: string, body: object): Promise<any> {
+  const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return { status: res.status, ...((await res.json()) as object) };
+}
 
 export class Notifier {
   private queue: string[] = [];
@@ -47,19 +59,19 @@ export class Notifier {
     this.queue.splice(0, n);
 
     try {
-      const res = await fetch(`https://api.telegram.org/bot${this.token}/sendMessage`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ chat_id: this.chatId, text, parse_mode: "HTML", link_preview_options: { is_disabled: true } }),
+      const body = await tgCall(this.token, "sendMessage", {
+        chat_id: this.chatId,
+        text,
+        parse_mode: "HTML",
+        link_preview_options: { is_disabled: true },
       });
-      const body: any = await res.json();
       if (body.ok) return;
-      if (res.status === 429) {
+      if (body.status === 429) {
         // Rate limited: put the message back and wait as told.
         this.queue.unshift(text);
         this.pausedUntil = Date.now() + (body.parameters?.retry_after ?? 5) * 1000;
       } else {
-        log.warn(`telegram: ${body.description ?? res.status}`); // bad chat id, bot not admin...
+        log.warn(`telegram: ${body.description ?? body.status}`); // bad chat id, bot not admin...
       }
     } catch (e: any) {
       this.queue.unshift(text);
@@ -90,6 +102,39 @@ export const msg = {
     if (s.worst && s.n > 1) lines.push(`Worst: ${coinLink(s.worst.mint, s.worst.symbol)} ${sign(s.worst.pnlPct, 1)}%`);
     return lines.join("\n");
   },
+
+  status: (o: { paused: boolean; uptimeSec: number; balanceSol: number; startBalanceSol: number; todayPnlSol: number; open: number; maxOpen: number; watching: number; session: Stats }) =>
+    [
+      `${o.paused ? "⏸ <b>Paused</b> (no new entries)" : "▶️ <b>Running</b>"} · 📝 paper · up ${fmtDuration(o.uptimeSec)}`,
+      `Equity: <b>${o.balanceSol.toFixed(4)} SOL</b> (${sign(o.balanceSol - o.startBalanceSol, 4)} since start, incl. open)`,
+      `Today: ${sign(o.todayPnlSol, 4)} SOL · Session: ${o.session.n} trades, ${o.session.n ? o.session.winRate.toFixed(0) + "% wins" : "-"}`,
+      `Open positions: ${o.open}/${o.maxOpen} · Watching ${o.watching} new tokens`,
+    ].join("\n"),
+
+  positions: (ps: { symbol: string; mint: string; costSol: number; valueSol: number; holdSec: number }[]) =>
+    ps.length
+      ? `📂 <b>Open positions</b>\n` +
+        ps
+          .map((p) => {
+            const pct = (p.valueSol / p.costSol - 1) * 100;
+            return `${pct >= 0 ? "🟢" : "🔴"} ${coinLink(p.mint, p.symbol)} ${sign(pct, 1)}% (${sign(p.valueSol - p.costSol, 4)} SOL) · ${fmtDuration(p.holdSec)}`;
+          })
+          .join("\n")
+      : "📂 No open positions.",
+
+  trades: (ts: ClosedTrade[]) =>
+    ts.length
+      ? `🧾 <b>Last ${ts.length} trades</b>\n` +
+        ts
+          .map((t) => `${t.pnlSol > 0 ? "✅" : "🔴"} ${coinLink(t.mint, t.symbol)} <b>${sign(t.pnlPct, 1)}%</b> · ${esc(t.exit)} · ${new Date(t.closedAt).toISOString().slice(11, 16)} UTC`)
+          .join("\n")
+      : "🧾 No closed trades yet.",
+
+  help: (cmds: Record<string, { description: string; ownerOnly?: boolean }>) =>
+    `🤖 <b>PumpBot commands</b>\n` +
+    Object.entries(cmds)
+      .map(([name, c]) => `/${name} - ${esc(c.description)}${c.ownerOnly ? " (owner)" : ""}`)
+      .join("\n"),
 
   stopped: (s: Stats, balanceSol: number) =>
     `🛑 <b>PumpBot stopped</b>\n${s.n} trades this session · PnL ${sign(s.pnlSol, 4)} SOL · balance ${balanceSol.toFixed(4)} SOL`,

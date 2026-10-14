@@ -27,6 +27,7 @@ export interface ClosedTrade {
   symbol: string;
   pnlSol: number;
   pnlPct: number;
+  exit: string; // exit type, e.g. "stop loss"
   closedAt: number;
 }
 
@@ -72,7 +73,10 @@ export class Tracker {
     if (pnl > 0) this.wins++;
     this.realizedSol += pnl;
     const pnlPct = (proceedsSol / pos.costSol - 1) * 100;
-    this.history.push({ mint: pos.mint, symbol: pos.symbol, pnlSol: pnl, pnlPct, closedAt: Date.now() });
+    this.history.push({
+      mint: pos.mint, symbol: pos.symbol, pnlSol: pnl, pnlPct,
+      exit: reason.replace(/\s*[+-]\d+%$/, ""), closedAt: Date.now(),
+    });
     const row = [
       new Date().toISOString().slice(0, 19) + "Z", pos.mint, pos.symbol,
       pos.costSol.toFixed(4), proceedsSol.toFixed(4), pnl.toFixed(4),

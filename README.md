@@ -24,6 +24,24 @@ npm run typecheck
 
 Ctrl+C closes open paper positions at the current price, so the trade log is complete.
 
+## Telegram
+
+Set `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` (your user id, a group, or a channel) and
+`TELEGRAM_OWNER_ID` in `.env`. The bot posts buys, sells, hourly summaries and a daily report,
+and answers commands only in the configured chat and the owner's private chat:
+
+| Command | |
+|---|---|
+| `/status` | Running/paused, equity, today's PnL, open positions |
+| `/positions` | Open positions with live PnL |
+| `/trades` | Last 10 closed trades |
+| `/pnl` | Session stats |
+| `/pause`, `/resume` | Owner only: stop / restart new entries |
+| `/help` | Command list |
+
+Commands from other chats are ignored and logged with the chat id, which is how to find a new
+group's id.
+
 ## Layout
 
 | Path | Purpose |
