@@ -6,6 +6,7 @@ import type { TradeEvent } from "./pump/events";
 
 export class Position {
   readonly openedAt = Date.now();
+  stopMcap = 0; // per-position stop level in market cap (0 = none)
 
   constructor(
     readonly mint: string,
@@ -65,6 +66,7 @@ export class Tracker {
     const mcap = mcapSol(pos.state.virtualSolReserves, pos.state.virtualTokenReserves);
     if (this.p.takeProfitMcapSol && mcap >= this.p.takeProfitMcapSol) return `take profit ${p}`;
     if (this.p.stopMcapSol && mcap <= this.p.stopMcapSol) return `stop loss ${p}`;
+    if (pos.stopMcap && mcap <= pos.stopMcap) return `stop loss ${p}`;
     if (this.p.takeProfitPct && pct >= this.p.takeProfitPct) return `take profit ${p}`;
     if (this.p.stopLossPct && pct <= -this.p.stopLossPct) return `stop loss ${p}`;
     if (this.p.maxHoldSec && pos.holdSec() >= this.p.maxHoldSec) return `max hold ${p}`;

@@ -14,8 +14,13 @@ const str = (name: string, def = ""): string => (process.env[name] ?? def).split
 export interface StrategyParams {
   name: string;
   // filter = entry rules on new tokens; copy = mirror leader wallets;
-  // revival = buy any older token when its market cap crosses entryMcapSol upward
-  kind: "filter" | "copy" | "revival";
+  // revival = buy any older token when its market cap crosses entryMcapSol upward;
+  // callout = after a leader buys, buy once the token reaches entryMultiple x the leader's entry
+  kind: "filter" | "copy" | "revival" | "callout";
+  entryMultiple: number; // callout: buy at this multiple of the leader's entry market cap...
+  maxEntryMultiple: number; // ...but not above this one (don't chase)
+  exitWithLeader: boolean; // callout: sell everything when the leader has sold its whole bag
+  stopAtLeaderEntry: boolean; // callout: stop out if market cap falls back to the leader's entry
   copyWallets: Set<string>;
   copyMinBuySol: number; // ignore leader buys smaller than this
   // entry
@@ -44,10 +49,12 @@ export interface StrategyParams {
 }
 
 export function loadConfig() {
+  const noCallout = { entryMultiple: 0, maxEntryMultiple: 0, exitWithLeader: false, stopAtLeaderEntry: false };
   const filter = {
     kind: "filter" as const, copyWallets: new Set<string>(), copyMinBuySol: 0,
-    entryMcapSol: 0, stopMcapSol: 0, takeProfitMcapSol: 0,
+    entryMcapSol: 0, stopMcapSol: 0, takeProfitMcapSol: 0, ...noCallout,
   };
+  const leaders = new Set(str("COPY_WALLETS").split(",").map((s) => s.trim()).filter(Boolean));
   const shared = {
     paperStartBalanceSol: num("PAPER_START_BALANCE_SOL", 5),
     buySizeSol: num("BUY_SIZE_SOL", 0.1),
@@ -99,7 +106,8 @@ export function loadConfig() {
   const copy: StrategyParams = {
     name: "copy",
     kind: "copy",
-    copyWallets: new Set(str("COPY_WALLETS").split(",").map((s) => s.trim()).filter(Boolean)),
+    copyWallets: leaders,
+    ...noCallout,
     copyMinBuySol: num("COPY_MIN_BUY_SOL", 0.2),
     entryMcapSol: 0,
     stopMcapSol: 0,
@@ -119,7 +127,7 @@ export function loadConfig() {
     maxHoldSec: num("COPY_MAX_HOLD_SEC", 0), // leader holds winners for hours
     ...shared,
     buySizeSol: num("COPY_BUY_SIZE_SOL", shared.buySizeSol),
-    maxOpenPositions: num("COPY_MAX_OPEN_POSITIONS", 5),
+    maxOpenPositions: num("COPY_MAX_OPEN_POSITIONS", 20), // the leader holds many slow tokens at once
   };
 
   // "revival": like the copied leader, buy tokens at least minAgeSec old when they climb back
@@ -128,6 +136,7 @@ export function loadConfig() {
     name: "revival",
     kind: "revival",
     copyWallets: new Set(),
+    ...noCallout,
     copyMinBuySol: 0,
     entryMcapSol: num("REVIVAL_ENTRY_MCAP_SOL", 45),
     minAgeSec: num("REVIVAL_MIN_AGE_SEC", 600),
@@ -150,7 +159,41 @@ export function loadConfig() {
     maxOpenPositions: num("REVIVAL_MAX_OPEN_POSITIONS", 10),
   };
 
-  const all = { early, mcap, copy, revival };
+  // "callout": the leader's own advice for followers. After a leader buys (its main setup, entry at
+  // most CALLOUT_MAX_LEADER_ENTRY_MCAP_SOL), wait for the token to reach 2x the leader's entry,
+  // then buy and hold to migration. Stop if it falls back to the leader's entry, or when the
+  // leader has sold its whole bag.
+  const callout: StrategyParams = {
+    name: "callout",
+    kind: "callout",
+    copyWallets: leaders,
+    copyMinBuySol: num("COPY_MIN_BUY_SOL", 0.2),
+    entryMultiple: num("CALLOUT_ENTRY_MULTIPLE", 2),
+    maxEntryMultiple: num("CALLOUT_MAX_ENTRY_MULTIPLE", 2.5),
+    exitWithLeader: num("CALLOUT_EXIT_WITH_LEADER", 1) !== 0,
+    stopAtLeaderEntry: num("CALLOUT_STOP_AT_LEADER_ENTRY", 1) !== 0,
+    entryMcapSol: 0,
+    minAgeSec: 0,
+    maxAgeSec: num("CALLOUT_WATCH_SEC", 24 * 3600), // stop waiting for the 2x after this
+    minBuys: 0,
+    minUniqueBuyers: 0,
+    minNetSolInflow: 0,
+    minMcapSol: 0,
+    maxMcapSol: num("CALLOUT_MAX_LEADER_ENTRY_MCAP_SOL", 60),
+    maxCurveProgress: 1,
+    maxDevBuySol: Infinity,
+    rejectIfDevSold: false,
+    takeProfitPct: 0,
+    stopLossPct: num("CALLOUT_STOP_LOSS_PCT", 0),
+    maxHoldSec: 0,
+    stopMcapSol: 0,
+    takeProfitMcapSol: 0, // exit at migration (graduation)
+    ...shared,
+    buySizeSol: num("CALLOUT_BUY_SIZE_SOL", shared.buySizeSol),
+    maxOpenPositions: num("CALLOUT_MAX_OPEN_POSITIONS", 20),
+  };
+
+  const all = { early, mcap, copy, revival, callout };
   const names = str("STRATEGIES", "early,mcap").split(",").map((s) => s.trim()).filter(Boolean);
   for (const n of names) if (!(n in all)) throw new Error(`unknown strategy "${n}" in STRATEGIES (have: ${Object.keys(all).join(", ")})`);
 
@@ -169,7 +212,7 @@ export function loadConfig() {
   };
   if (cfg.mode !== "paper") throw new Error("Only MODE=paper is implemented so far.");
   if (!cfg.strategies.length) throw new Error("STRATEGIES is empty");
-  if (names.includes("copy") && !copy.copyWallets.size) throw new Error("strategy copy needs COPY_WALLETS");
+  for (const n of ["copy", "callout"]) if (names.includes(n) && !leaders.size) throw new Error(`strategy ${n} needs COPY_WALLETS`);
   return cfg;
 }
 

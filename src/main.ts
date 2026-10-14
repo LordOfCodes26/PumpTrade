@@ -24,8 +24,10 @@ class Book {
   readonly tracker: Tracker;
   /** copy strategy: token balance each leader built up while we watched, per mint */
   readonly leaderTokens = new Map<string, bigint>();
-  /** revival strategy: tokens already entered this run (one entry per token) */
+  /** revival / callout: tokens already entered this run (one entry per token) */
   readonly entered = new Set<string>();
+  /** callout strategy: leader entries waiting for the 2x */
+  readonly leaderEntries = new Map<string, { mcap: number; at: number; who: string }>();
 
   constructor(readonly p: StrategyParams, slippageBps: number) {
     this.strategy = new Strategy(p);
@@ -101,7 +103,10 @@ export class Bot {
       const s = this.market.onTrade(t);
       if (t.isBuy && this.leaders.has(t.user)) this.snapshots?.onLeaderBuy(t.mint); // before onTrade: it may be the crossing
       this.snapshots?.onTrade(s);
-      for (const book of this.books) if (book.p.kind === "revival") this.checkRevival(book, s, t);
+      for (const book of this.books) {
+        if (book.p.kind === "revival") this.checkRevival(book, s, t);
+        else if (book.p.kind === "callout") this.checkCallout(book, s, t);
+      }
     }
     for (const book of this.books) {
       const pos = book.tracker.positions.get(t.mint);
@@ -111,7 +116,7 @@ export class Bot {
       }
     }
     for (const book of this.books) {
-      if (book.p.kind === "copy" && book.p.copyWallets.has(t.user)) this.onLeaderTrade(book, t);
+      if ((book.p.kind === "copy" || book.p.kind === "callout") && book.p.copyWallets.has(t.user)) this.onLeaderTrade(book, t);
     }
     const w = this.watching.get(t.mint);
     if (!w) return;
@@ -144,7 +149,20 @@ export class Bot {
       `revival · age ${ageText} · mcap ${s.mcap.toFixed(0)} SOL (high ${s.athMcap.toFixed(0)}) · 5m buy ${r.buySol.toFixed(1)}/sell ${r.sellSol.toFixed(1)} SOL`);
   }
 
-  /** copy strategy: a leader wallet traded on a bonding curve. */
+  /** callout strategy: a token the leader bought reached the entry multiple of its entry. */
+  private checkCallout(book: Book, s: MintState, t: TradeEvent): void {
+    const le = book.leaderEntries.get(s.mint);
+    if (!le || book.entered.has(s.mint) || book.tracker.positions.has(s.mint)) return;
+    const x = s.mcap / le.mcap;
+    if (x < book.p.entryMultiple || x > book.p.maxEntryMultiple) return; // not there yet, or jumped past (may come back)
+    book.entered.add(s.mint);
+    const ageMin = Math.round((Date.now() - le.at) / 60_000);
+    const pos = this.enter(book, this.symbolFor(s.mint), t,
+      `callout · ${le.who} entry ${le.mcap.toFixed(0)} → ${s.mcap.toFixed(0)} SOL (${x.toFixed(1)}x) after ${ageMin}m · mcap ${s.mcap.toFixed(0)} SOL`);
+    if (pos && book.p.stopAtLeaderEntry) pos.stopMcap = le.mcap;
+  }
+
+  /** copy / callout strategies: a leader wallet traded on a bonding curve. */
   private onLeaderTrade(book: Book, t: TradeEvent): void {
     const key = `${t.user}:${t.mint}`;
     const held = book.leaderTokens.get(key) ?? 0n;
@@ -152,6 +170,26 @@ export class Bot {
     const mcap = mcapSol(t.virtualSolReserves, t.virtualTokenReserves);
     const who = `${t.user.slice(0, 4)}…${t.user.slice(-4)}`;
     const symbol = this.symbolFor(t.mint);
+    if (book.p.kind === "callout") {
+      if (t.isBuy) {
+        book.leaderTokens.set(key, held + t.tokenAmount);
+        if (book.leaderEntries.has(t.mint) || book.entered.has(t.mint) || !t.solQuoted || t.mayhem) return;
+        if (sol < book.p.copyMinBuySol || (book.p.maxMcapSol && mcap > book.p.maxMcapSol)) return;
+        book.leaderEntries.set(t.mint, { mcap, at: Date.now(), who });
+        log.info(`[${book.name}] watching ${symbol}: ${who} bought at ${mcap.toFixed(0)} SOL, entry at ${(mcap * book.p.entryMultiple).toFixed(0)}`);
+        return;
+      }
+      const left = held > t.tokenAmount ? held - t.tokenAmount : 0n;
+      if (left > 0n) return void book.leaderTokens.set(key, left); // partial sells: keep holding to migration
+      book.leaderTokens.delete(key);
+      book.leaderEntries.delete(t.mint); // leader is out: don't enter later
+      const pos = book.tracker.positions.get(t.mint);
+      if (pos && book.p.exitWithLeader) {
+        pos.state = t;
+        this.sell(book, pos, pos.tokens, `leader exited · ${who} sold the rest · mcap ${mcap.toFixed(0)} SOL`);
+      }
+      return;
+    }
     if (t.isBuy) {
       book.leaderTokens.set(key, held + t.tokenAmount);
       if (book.tracker.positions.has(t.mint)) return; // already following this token; don't add
@@ -174,7 +212,7 @@ export class Bot {
     else this.sell(book, pos, (pos.tokens * BigInt(Math.round(share * 10_000))) / 10_000n, `leader sold part · ${detail}`);
   }
 
-  private enter(book: Book, symbol: string, t: TradeEvent, reason: string): void {
+  private enter(book: Book, symbol: string, t: TradeEvent, reason: string): Position | undefined {
     const tag = `[${book.name}]`;
     if (this.paused) return void log.info(`${tag} signal on ${symbol} but paused`);
     const { ok, why } = book.risk.canOpen(book.tracker.positions.size, book.executor.balanceSol);
@@ -182,12 +220,14 @@ export class Bot {
 
     const size = book.p.buySizeSol;
     const tokens = book.executor.buy(t, size);
-    book.tracker.positions.set(t.mint, new Position(t.mint, symbol, tokens, size, t, reason));
+    const pos = new Position(t.mint, symbol, tokens, size, t, reason);
+    book.tracker.positions.set(t.mint, pos);
     log.info(
       `${tag} BUY  ${symbol.padEnd(10)} ${size.toFixed(3)} SOL @ ` +
         `${priceSol(t.virtualSolReserves, t.virtualTokenReserves).toExponential(3)}  fee=${t.feeBps}bps  (${reason})  ${t.mint}`,
     );
     if (this.cfg.telegramTrades) this.notifier.send(msg.buy(book.name, symbol, t.mint, size, reason));
+    return pos;
   }
 
   private onComplete(ev: CompleteEvent): void {
@@ -228,6 +268,9 @@ export class Bot {
     for (const [mint, w] of this.watching) if (w.ageSec() > this.watchSec) this.watching.delete(mint);
     this.market.prune((mint) => this.snapshots?.isPending(mint) || this.books.some((b) => b.tracker.positions.has(mint)));
     this.snapshots?.flush();
+    for (const book of this.books) {
+      for (const [mint, le] of book.leaderEntries) if (Date.now() - le.at > book.p.maxAgeSec * 1000) book.leaderEntries.delete(mint);
+    }
     for (const book of this.books) {
       for (const pos of [...book.tracker.positions.values()]) this.checkExit(book, pos); // time exits for quiet tokens
     }

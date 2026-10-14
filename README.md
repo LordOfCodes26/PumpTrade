@@ -27,7 +27,7 @@ Ctrl+C closes open paper positions at the current price, so the trade log is com
 
 ## Strategies
 
-`STRATEGIES=early,mcap,copy,revival` runs them side by side, each with its own paper balance, positions,
+`STRATEGIES=early,mcap,copy,revival,callout` runs them side by side, each with its own paper balance, positions,
 risk limits and `data/trades_<name>.csv`:
 
 | | early | mcap |
@@ -49,6 +49,11 @@ sold at graduation.
 **revival** buys tokens at least 10 minutes old when their market cap climbs back through
 45 SOL (max 52), stops out at 30 SOL, and takes profit at 300 SOL, the pattern the copied leader
 wallet trades.
+
+**callout** follows the leader's own advice to followers: after a leader buys (entry at most
+60 SOL), wait until the token reaches 2x the leader's entry (max 2.5x), then hold to migration.
+It stops out if the market cap falls back to the leader's entry, and exits when the leader has
+sold its whole bag.
 
 ## Snapshots: why does the leader pick a token?
 
