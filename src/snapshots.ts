@@ -1,18 +1,17 @@
 // Record every token that crosses a market-cap level (default 45 SOL, where the copied leader
 // tends to buy): what it looked like at the crossing, whether a leader bought it, and what
-// happened over the next hour. Rows go to data/snapshots.csv once that hour is over.
+// happened over the next horizonMin minutes. Rows go to data/snapshots.csv once that time is over.
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import type { Market, MintState } from "./market";
 
 const LOG = "data/snapshots.csv";
-const HORIZON_MS = 60 * 60_000;
 const RECROSS_MS = 30 * 60_000; // record the same token again only after this
 const LEADER_BEFORE_MS = 60_000; // a leader buy this long before the crossing counts (it may *be* the crossing)
 
 const COLUMNS = [
   "crossed_at", "mint", "symbol", "age_sec", "age_exact", "mcap", "ath_mcap_seen", "drawdown_from_ath_pct",
   "trades_5m", "buy_sol_5m", "sell_sol_5m", "unique_buyers_seen", "dev_sold",
-  "leader_bought", "leader_delay_sec", "max_mcap_1h", "min_mcap_1h", "first_hit", "complete",
+  "leader_bought", "leader_delay_sec", "horizon_min", "max_mcap", "min_mcap", "first_hit", "complete",
 ];
 
 interface Pending {
@@ -28,13 +27,16 @@ export class SnapshotRecorder {
   private pending = new Map<string, Pending>();
   private lastCross = new Map<string, number>();
   private lastLeaderBuy = new Map<string, number>();
+  private readonly horizonMs: number;
 
   constructor(
     private market: Market,
     private crossMcap: number,
     private upMcap: number, // outcome levels, e.g. 300 (take profit) and 30 (stop)
     private downMcap: number,
+    private horizonMin = 360, // slowcooks: the leader's picks rarely resolve within an hour
   ) {
+    this.horizonMs = horizonMin * 60_000;
     mkdirSync("data", { recursive: true });
     if (!existsSync(LOG)) writeFileSync(LOG, COLUMNS.join(",") + "\n");
   }
@@ -90,21 +92,22 @@ export class SnapshotRecorder {
   flush(all = false): void {
     const now = Date.now();
     for (const [mint, p] of this.pending) {
-      if (!all && now - p.at < HORIZON_MS) continue;
+      if (!all && now - p.at < this.horizonMs) continue;
       const row = {
         ...p.row,
         leader_bought: p.leaderDelay !== null ? 1 : 0,
         leader_delay_sec: p.leaderDelay !== null ? p.leaderDelay.toFixed(0) : "",
-        max_mcap_1h: p.maxMcap.toFixed(1),
-        min_mcap_1h: p.minMcap.toFixed(1),
+        horizon_min: this.horizonMin,
+        max_mcap: p.maxMcap.toFixed(1),
+        min_mcap: p.minMcap.toFixed(1),
         first_hit: p.firstHit || "neither",
-        complete: now - p.at >= HORIZON_MS ? 1 : 0,
+        complete: now - p.at >= this.horizonMs ? 1 : 0,
       };
       appendFileSync(LOG, COLUMNS.map((c) => String((row as any)[c] ?? "")).join(",") + "\n");
       this.pending.delete(mint);
     }
-    for (const [mint, at] of this.lastLeaderBuy) if (now - at > HORIZON_MS) this.lastLeaderBuy.delete(mint);
-    for (const [mint, at] of this.lastCross) if (now - at > HORIZON_MS) this.lastCross.delete(mint);
+    for (const [mint, at] of this.lastLeaderBuy) if (now - at > this.horizonMs) this.lastLeaderBuy.delete(mint);
+    for (const [mint, at] of this.lastCross) if (now - at > this.horizonMs) this.lastCross.delete(mint);
   }
 
   isPending(mint: string): boolean {

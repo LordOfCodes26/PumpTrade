@@ -11,6 +11,7 @@ import { Market, type MintState } from "./market";
 import { msg, Notifier, type BookView } from "./notify";
 import { curveProgress, mcapSol, priceSol, toSol } from "./pump/curve";
 import type { CompleteEvent, CreateEvent, PumpEvent, TradeEvent } from "./pump/events";
+import { tokenBalance } from "./reconcile";
 import { RiskManager } from "./risk";
 import { SnapshotRecorder } from "./snapshots";
 import { Strategy, TokenWatch } from "./strategy";
@@ -27,7 +28,7 @@ class Book {
   /** revival / callout: tokens already entered this run (one entry per token) */
   readonly entered = new Set<string>();
   /** callout strategy: leader entries waiting for the 2x */
-  readonly leaderEntries = new Map<string, { mcap: number; at: number; who: string }>();
+  readonly leaderEntries = new Map<string, { mcap: number; at: number; who: string; leader: string }>();
 
   constructor(readonly p: StrategyParams, slippageBps: number) {
     this.strategy = new Strategy(p);
@@ -79,7 +80,7 @@ export class Bot {
     this.leaders = new Set(cfg.strategies.flatMap((p) => [...p.copyWallets]));
     const rev = cfg.strategies.find((p) => p.kind === "revival");
     this.snapshots = cfg.snapshotMcapSol
-      ? new SnapshotRecorder(this.market, cfg.snapshotMcapSol, rev?.takeProfitMcapSol || 300, rev?.stopMcapSol || 30)
+      ? new SnapshotRecorder(this.market, cfg.snapshotMcapSol, rev?.takeProfitMcapSol || 300, rev?.stopMcapSol || 30, cfg.snapshotHorizonMin)
       : null;
   }
 
@@ -159,6 +160,7 @@ export class Bot {
     const ageMin = Math.round((Date.now() - le.at) / 60_000);
     const pos = this.enter(book, this.symbolFor(s.mint), t,
       `callout · ${le.who} entry ${le.mcap.toFixed(0)} → ${s.mcap.toFixed(0)} SOL (${x.toFixed(1)}x) after ${ageMin}m · mcap ${s.mcap.toFixed(0)} SOL`);
+    if (pos) pos.leader = le.leader;
     if (pos && book.p.stopAtLeaderEntry) pos.stopMcap = le.mcap;
   }
 
@@ -175,7 +177,7 @@ export class Bot {
         book.leaderTokens.set(key, held + t.tokenAmount);
         if (book.leaderEntries.has(t.mint) || book.entered.has(t.mint) || !t.solQuoted || t.mayhem) return;
         if (sol < book.p.copyMinBuySol || (book.p.maxMcapSol && mcap > book.p.maxMcapSol)) return;
-        book.leaderEntries.set(t.mint, { mcap, at: Date.now(), who });
+        book.leaderEntries.set(t.mint, { mcap, at: Date.now(), who, leader: t.user });
         log.info(`[${book.name}] watching ${symbol}: ${who} bought at ${mcap.toFixed(0)} SOL, entry at ${(mcap * book.p.entryMultiple).toFixed(0)}`);
         return;
       }
@@ -196,7 +198,8 @@ export class Bot {
       if (!t.solQuoted || t.mayhem) return;
       if (sol < book.p.copyMinBuySol) return void log.debug(`[${book.name}] skip ${who} buy of ${sol.toFixed(3)} SOL: too small`);
       if (book.p.maxMcapSol && mcap > book.p.maxMcapSol) return void log.debug(`[${book.name}] skip ${symbol}: mcap ${mcap.toFixed(0)} SOL`);
-      this.enter(book, symbol, t, `copy ${who} buy ${sol.toFixed(2)} SOL · mcap ${mcap.toFixed(0)} SOL`);
+      const pos = this.enter(book, symbol, t, `copy ${who} buy ${sol.toFixed(2)} SOL · mcap ${mcap.toFixed(0)} SOL`);
+      if (pos) pos.leader = t.user;
       return;
     }
     // Leader sold: sell the same share of our position.
@@ -262,6 +265,37 @@ export class Bot {
       `[${book.name}] SELL ${pos.symbol.padEnd(10)} ${pnl >= 0 ? "+" : ""}${pnl.toFixed(4)} SOL  (${reason})  ` +
         `balance=${book.executor.balanceSol.toFixed(4)} SOL`,
     );
+  }
+
+  private reconciling = false;
+
+  /** Exit positions whose leader no longer holds the token (its sell may have been missed). */
+  async reconcileLeaders(): Promise<void> {
+    if (this.reconciling) return;
+    this.reconciling = true;
+    try {
+      for (const book of this.books) {
+        if (book.p.kind !== "copy" && book.p.kind !== "callout") continue;
+        for (const pos of [...book.tracker.positions.values()]) {
+          if (!pos.leader || pos.holdSec() < 120) continue; // the chain can lag the stream
+          const bal = await tokenBalance(this.cfg.rpcHttpUrl, pos.leader, pos.mint);
+          await new Promise((r) => setTimeout(r, 300));
+          if (bal !== 0n || !book.tracker.positions.has(pos.mint)) continue;
+          book.leaderTokens.delete(`${pos.leader}:${pos.mint}`);
+          if (book.p.kind === "copy" || book.p.exitWithLeader) {
+            this.sell(book, pos, pos.tokens, `leader exited · balance check: ${pos.leader.slice(0, 4)}… holds none`);
+          }
+        }
+        for (const [mint, le] of [...book.leaderEntries]) {
+          if (Date.now() - le.at < 120_000) continue;
+          const bal = await tokenBalance(this.cfg.rpcHttpUrl, le.leader, mint);
+          await new Promise((r) => setTimeout(r, 300));
+          if (bal === 0n) book.leaderEntries.delete(mint); // leader is out: don't wait for its 2x
+        }
+      }
+    } finally {
+      this.reconciling = false;
+    }
   }
 
   housekeeping(): void {
@@ -387,6 +421,7 @@ function main(): void {
   log.info(`paper trading strategies ${names.join(", ")} with ${cfg.strategies[0].paperStartBalanceSol.toFixed(2)} SOL each`);
   streamEvents(cfg.rpcWsUrl, (sig, ev) => bot.onEvent(sig, ev));
   setInterval(() => bot.housekeeping(), 5_000);
+  setInterval(() => void bot.reconcileLeaders(), 120_000);
   setInterval(() => bot.stats(), 60_000);
 
   if (bot.notifier.enabled) {

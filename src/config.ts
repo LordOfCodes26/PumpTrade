@@ -124,7 +124,7 @@ export function loadConfig() {
     rejectIfDevSold: false,
     takeProfitPct: num("COPY_TAKE_PROFIT_PCT", 0),
     stopLossPct: num("COPY_STOP_LOSS_PCT", 50),
-    maxHoldSec: num("COPY_MAX_HOLD_SEC", 0), // leader holds winners for hours
+    maxHoldSec: num("COPY_MAX_HOLD_SEC", 12 * 3600), // leader holds winners for hours, and dead bags forever
     ...shared,
     buySizeSol: num("COPY_BUY_SIZE_SOL", shared.buySizeSol),
     maxOpenPositions: num("COPY_MAX_OPEN_POSITIONS", 20), // the leader holds many slow tokens at once
@@ -203,6 +203,8 @@ export function loadConfig() {
     strategies: names.map((n) => all[n as keyof typeof all]),
     paperSlippageBps: num("PAPER_SLIPPAGE_BPS", 200),
     snapshotMcapSol: num("SNAPSHOT_MCAP_SOL", 45), // 0 disables data/snapshots.csv
+    snapshotHorizonMin: num("SNAPSHOT_HORIZON_MIN", 360),
+    rpcHttpUrl: str("RPC_HTTP_URL") || (process.env.RPC_WS_URL || "wss://api.mainnet-beta.solana.com").replace(/^ws/, "http"),
 
     telegramBotToken: (process.env.TELEGRAM_BOT_TOKEN || "").trim(),
     telegramChatId: str("TELEGRAM_CHAT_ID"),

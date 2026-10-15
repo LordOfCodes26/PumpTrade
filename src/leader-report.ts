@@ -8,12 +8,14 @@ const path = process.argv[2] ?? "data/snapshots.csv";
 const [header, ...lines] = readFileSync(path, "utf8").trim().split("\n");
 const cols = header.split(",");
 const rows = lines.map((l) => Object.fromEntries(l.split(",").map((v, i) => [cols[i], v])) as Record<string, string>);
-const num = (r: Record<string, string>, k: string) => (r[k] === "" ? NaN : Number(r[k]));
+const num = (r: Record<string, string>, k: string) => (r[k] === "" || r[k] === undefined ? NaN : Number(r[k]));
+const maxMcap = (r: Record<string, string>) => num(r, r.max_mcap !== undefined ? "max_mcap" : "max_mcap_1h"); // older files: 1h columns
+const horizon = rows.length ? (rows[0].horizon_min ?? "60") : "60";
 
 const complete = rows.filter((r) => r.complete === "1");
 const picked = rows.filter((r) => r.leader_bought === "1");
 const skipped = rows.filter((r) => r.leader_bought !== "1");
-console.log(`${path}: ${rows.length} crossings (${complete.length} with full 1h outcome), leader bought ${picked.length}`);
+console.log(`${path}: ${rows.length} crossings (${complete.length} with full ${horizon}-min outcome), leader bought ${picked.length}`);
 if (picked.length < 10) console.log(`⚠️  only ${picked.length} leader picks so far; let it collect more (aim for 30+) before trusting the comparison`);
 
 const q = (xs: number[], p: number) => {
@@ -52,12 +54,12 @@ function outcomes(name: string, rs: typeof rows): void {
   const pct = (k: string) => `${((done.filter((r) => r.first_hit === k).length / done.length) * 100).toFixed(0)}%`;
   console.log(
     `  ${name.padEnd(10)} n=${String(done.length).padEnd(5)} reached take-profit first ${pct("up").padStart(4)} · ` +
-      `stop first ${pct("down").padStart(4)} · neither ${pct("neither").padStart(4)} · median 1h high ${fmt(q(done.map((r) => num(r, "max_mcap_1h")), 0.5))} SOL`,
+      `stop first ${pct("down").padStart(4)} · neither ${pct("neither").padStart(4)} · median high ${fmt(q(done.map(maxMcap), 0.5))} SOL`,
   );
 }
 
 compare("Leader picks vs skipped tokens", ["leader bought", picked], ["skipped", skipped]);
-console.log(`\nWhat happened in the hour after the crossing`);
+console.log(`\nWhat happened in the ${horizon} minutes after the crossing`);
 outcomes("bought", picked);
 outcomes("skipped", skipped);
 

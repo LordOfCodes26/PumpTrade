@@ -7,6 +7,7 @@ import type { TradeEvent } from "./pump/events";
 export class Position {
   readonly openedAt = Date.now();
   stopMcap = 0; // per-position stop level in market cap (0 = none)
+  leader = ""; // copy / callout: the wallet this position follows
 
   constructor(
     readonly mint: string,
