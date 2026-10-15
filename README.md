@@ -18,6 +18,7 @@ cp .env.example .env   # then edit settings
 npm run watch        # print live launches, trades, graduations
 npm start            # paper trade; results go to data/trades_<strategy>.csv
 npm start -- -v      # also log why tokens were skipped
+npm run backtest     # replay recorded price paths through strategy variants
 npm run leader       # leader picks vs skipped tokens (from data/snapshots.csv)
 npm run analyze      # per strategy: win rate, PnL, profit factor by exit and entry conditions
 npm run typecheck
@@ -100,3 +101,11 @@ group's id.
 - Fees are read from each live trade (protocol + creator + cashback), not configured.
 - Paper results are optimistic: fills use the reserves from the triggering trade, and a real
   transaction lands later. `PAPER_SLIPPAGE_BPS` is a rough correction.
+
+## Backtesting
+
+The bot records price paths to `data/paths/YYYY-MM-DD.jsonl`: every token that crosses 45 SOL
+(`PATHS_MCAP_SOL`) or that a leader buys is followed for 12 h or until migration, with a point
+per 2% move and every leader buy / sell. `npm run backtest` replays them through the presets in
+`src/backtest.ts` (copy, callout and own-selection variants with different stops, trailing
+stops, partial sells and time stops) and ranks them; `--detail <preset>` lists the trades.

@@ -8,6 +8,7 @@ import { PaperExecutor } from "./executor";
 import { streamEvents } from "./listener";
 import { log } from "./log";
 import { Market, type MintState } from "./market";
+import { PathRecorder } from "./paths";
 import { msg, Notifier, type BookView } from "./notify";
 import { curveProgress, mcapSol, priceSol, toSol } from "./pump/curve";
 import type { CompleteEvent, CreateEvent, PumpEvent, TradeEvent } from "./pump/events";
@@ -69,6 +70,7 @@ export class Bot {
   readonly market = new Market();
   private readonly snapshots: SnapshotRecorder | null;
   private readonly leaders: Set<string>;
+  private readonly paths: PathRecorder | null;
   readonly notifier: Notifier;
   readonly startedAt = Date.now();
   paused = false; // set by /pause: no new entries, open positions still exit
@@ -82,6 +84,7 @@ export class Bot {
     this.snapshots = cfg.snapshotMcapSol
       ? new SnapshotRecorder(this.market, cfg.snapshotMcapSol, rev?.takeProfitMcapSol || 300, rev?.stopMcapSol || 30, cfg.snapshotHorizonMin)
       : null;
+    this.paths = cfg.pathsMcapSol ? new PathRecorder(this.market, cfg.pathsMcapSol, this.leaders) : null;
   }
 
   private symbolFor(mint: string): string {
@@ -104,6 +107,7 @@ export class Bot {
       const s = this.market.onTrade(t);
       if (t.isBuy && this.leaders.has(t.user)) this.snapshots?.onLeaderBuy(t.mint); // before onTrade: it may be the crossing
       this.snapshots?.onTrade(s);
+      this.paths?.onTrade(s, t);
       for (const book of this.books) {
         if (book.p.kind === "revival") this.checkRevival(book, s, t);
         else if (book.p.kind === "callout") this.checkCallout(book, s, t);
@@ -235,6 +239,7 @@ export class Bot {
 
   private onComplete(ev: CompleteEvent): void {
     this.watching.delete(ev.mint);
+    this.paths?.onGraduate(ev.mint);
     for (const book of this.books) {
       const pos = book.tracker.positions.get(ev.mint);
       if (pos) this.checkExit(book, pos, true);
@@ -300,7 +305,7 @@ export class Bot {
 
   housekeeping(): void {
     for (const [mint, w] of this.watching) if (w.ageSec() > this.watchSec) this.watching.delete(mint);
-    this.market.prune((mint) => this.snapshots?.isPending(mint) || this.books.some((b) => b.tracker.positions.has(mint)));
+    this.market.prune((mint) => this.snapshots?.isPending(mint) || this.paths?.isTracked(mint) || this.books.some((b) => b.tracker.positions.has(mint)));
     this.snapshots?.flush();
     for (const book of this.books) {
       for (const [mint, le] of book.leaderEntries) if (Date.now() - le.at > book.p.maxAgeSec * 1000) book.leaderEntries.delete(mint);
@@ -314,7 +319,7 @@ export class Bot {
     for (const book of this.books) {
       log.info(`[stats] [${book.name}] ${book.tracker.summary()} balance=${book.executor.balanceSol.toFixed(4)} SOL`);
     }
-    log.info(`[stats] watching=${this.watching.size} tracked=${this.market.size} snapshots_pending=${this.snapshots?.pendingCount ?? 0}`);
+    log.info(`[stats] watching=${this.watching.size} tracked=${this.market.size} snapshots_pending=${this.snapshots?.pendingCount ?? 0} paths=${this.paths?.size ?? 0}`);
   }
 
   /** Telegram commands. Read-only ones are open to everyone in the bot's chats. */
@@ -387,6 +392,7 @@ export class Bot {
       log.info(`[final] [${book.name}] ${book.tracker.summary()} balance=${book.executor.balanceSol.toFixed(4)} SOL`);
     }
     this.snapshots?.flush(true);
+    this.paths?.flush();
     this.notifier.send(msg.stopped(this.books.map((b) => b.view())));
     await this.notifier.drain();
   }

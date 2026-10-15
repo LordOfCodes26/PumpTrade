@@ -204,6 +204,7 @@ export function loadConfig() {
     paperSlippageBps: num("PAPER_SLIPPAGE_BPS", 200),
     snapshotMcapSol: num("SNAPSHOT_MCAP_SOL", 45), // 0 disables data/snapshots.csv
     snapshotHorizonMin: num("SNAPSHOT_HORIZON_MIN", 360),
+    pathsMcapSol: num("PATHS_MCAP_SOL", 45), // record price paths for backtesting (0 disables)
     rpcHttpUrl: str("RPC_HTTP_URL") || (process.env.RPC_WS_URL || "wss://api.mainnet-beta.solana.com").replace(/^ws/, "http"),
 
     telegramBotToken: (process.env.TELEGRAM_BOT_TOKEN || "").trim(),
