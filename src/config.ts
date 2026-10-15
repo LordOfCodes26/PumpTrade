@@ -21,6 +21,8 @@ export interface StrategyParams {
   maxEntryMultiple: number; // ...but not above this one (don't chase)
   exitWithLeader: boolean; // callout: sell everything when the leader has sold its whole bag
   stopAtLeaderEntry: boolean; // callout: stop out if market cap falls back to the leader's entry
+  holdThroughMigration: boolean; // keep the position on PumpSwap after the curve completes (else sell at migration)
+  copyAmmBuys: boolean; // copy: also copy leader buys of already-migrated tokens on PumpSwap
   copyWallets: Set<string>;
   copyMinBuySol: number; // ignore leader buys smaller than this
   // entry
@@ -49,7 +51,10 @@ export interface StrategyParams {
 }
 
 export function loadConfig() {
-  const noCallout = { entryMultiple: 0, maxEntryMultiple: 0, exitWithLeader: false, stopAtLeaderEntry: false };
+  const noCallout = {
+    entryMultiple: 0, maxEntryMultiple: 0, exitWithLeader: false, stopAtLeaderEntry: false,
+    holdThroughMigration: false, copyAmmBuys: false,
+  };
   const filter = {
     kind: "filter" as const, copyWallets: new Set<string>(), copyMinBuySol: 0,
     entryMcapSol: 0, stopMcapSol: 0, takeProfitMcapSol: 0, ...noCallout,
@@ -108,6 +113,8 @@ export function loadConfig() {
     kind: "copy",
     copyWallets: leaders,
     ...noCallout,
+    holdThroughMigration: num("COPY_HOLD_THROUGH_MIGRATION", 1) !== 0, // keep following the leader on PumpSwap
+    copyAmmBuys: num("COPY_AMM_BUYS", 0) !== 0,
     copyMinBuySol: num("COPY_MIN_BUY_SOL", 0.2),
     entryMcapSol: 0,
     stopMcapSol: 0,
@@ -172,6 +179,8 @@ export function loadConfig() {
     maxEntryMultiple: num("CALLOUT_MAX_ENTRY_MULTIPLE", 2.5),
     exitWithLeader: num("CALLOUT_EXIT_WITH_LEADER", 1) !== 0,
     stopAtLeaderEntry: num("CALLOUT_STOP_AT_LEADER_ENTRY", 1) !== 0,
+    holdThroughMigration: num("CALLOUT_HOLD_THROUGH_MIGRATION", 0) !== 0,
+    copyAmmBuys: false,
     entryMcapSol: 0,
     minAgeSec: 0,
     maxAgeSec: num("CALLOUT_WATCH_SEC", 24 * 3600), // stop waiting for the 2x after this

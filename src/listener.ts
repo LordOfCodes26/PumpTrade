@@ -46,3 +46,102 @@ export function streamEvents(wsUrl: string, onEvent: (sig: string, ev: PumpEvent
 
   connect();
 }
+
+/**
+ * A second, low-traffic connection with one `mentions` subscription per address (leader wallets,
+ * pools of migrated tokens we hold or record). Subscriptions are restored after reconnects.
+ * Each transaction is delivered once even if it mentions several watched addresses.
+ */
+export class MentionStream {
+  private ws: WebSocket | null = null;
+  private keys = new Set<string>();
+  private subIdByKey = new Map<string, number>();
+  private keyBySubId = new Map<number, string>();
+  private keyByReq = new Map<number, string>();
+  private nextReq = 1;
+  private seen = new Set<string>();
+  private backoff = 1_000;
+
+  constructor(private wsUrl: string, private onLogs: (sig: string, logs: string[], key: string) => void) {
+    this.connect();
+  }
+
+  add(key: string): void {
+    if (this.keys.has(key)) return;
+    this.keys.add(key);
+    this.subscribe(key);
+  }
+
+  remove(key: string): void {
+    if (!this.keys.delete(key)) return;
+    const id = this.subIdByKey.get(key);
+    this.subIdByKey.delete(key);
+    if (id === undefined) return;
+    this.keyBySubId.delete(id);
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ jsonrpc: "2.0", id: this.nextReq++, method: "logsUnsubscribe", params: [id] }));
+    }
+  }
+
+  has(key: string): boolean {
+    return this.keys.has(key);
+  }
+
+  get size(): number {
+    return this.keys.size;
+  }
+
+  private subscribe(key: string): void {
+    if (this.ws?.readyState !== WebSocket.OPEN) return; // sent on (re)connect
+    const id = this.nextReq++;
+    this.keyByReq.set(id, key);
+    this.ws.send(JSON.stringify({ jsonrpc: "2.0", id, method: "logsSubscribe", params: [{ mentions: [key] }, { commitment: "processed" }] }));
+  }
+
+  private connect(): void {
+    const ws = new WebSocket(this.wsUrl, { maxPayload: 0 });
+    this.ws = ws;
+    let alive = true;
+    const ping = setInterval(() => {
+      if (!alive) return ws.terminate();
+      alive = false;
+      ws.ping();
+    }, 20_000);
+    ws.on("pong", () => (alive = true));
+    ws.on("open", () => {
+      this.backoff = 1_000;
+      this.subIdByKey.clear();
+      this.keyBySubId.clear();
+      this.keyByReq.clear();
+      for (const k of this.keys) this.subscribe(k);
+    });
+    ws.on("message", (raw) => {
+      alive = true;
+      const msg = JSON.parse(raw.toString());
+      if (msg.id !== undefined && typeof msg.result === "number") {
+        const key = this.keyByReq.get(msg.id);
+        this.keyByReq.delete(msg.id);
+        if (key === undefined) return;
+        if (!this.keys.has(key)) {
+          ws.send(JSON.stringify({ jsonrpc: "2.0", id: this.nextReq++, method: "logsUnsubscribe", params: [msg.result] }));
+          return;
+        }
+        this.subIdByKey.set(key, msg.result);
+        this.keyBySubId.set(msg.result, key);
+        return;
+      }
+      if (msg.method !== "logsNotification") return;
+      const value = msg.params.result.value;
+      if (value.err !== null || this.seen.has(value.signature)) return;
+      this.seen.add(value.signature);
+      if (this.seen.size > 10_000) this.seen = new Set([...this.seen].slice(-5_000));
+      this.onLogs(value.signature, value.logs ?? [], this.keyBySubId.get(msg.params.subscription) ?? "");
+    });
+    ws.on("error", (e) => log.debug(`mention stream error: ${e.message}`));
+    ws.on("close", () => {
+      clearInterval(ping);
+      setTimeout(() => this.connect(), this.backoff);
+      this.backoff = Math.min(this.backoff * 2, 30_000);
+    });
+  }
+}

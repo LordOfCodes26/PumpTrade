@@ -5,11 +5,12 @@
 import { CommandListener, type Command } from "./commands";
 import { loadConfig, type Config, type StrategyParams } from "./config";
 import { PaperExecutor } from "./executor";
-import { streamEvents } from "./listener";
+import { MentionStream, streamEvents } from "./listener";
 import { log } from "./log";
 import { Market, type MintState } from "./market";
 import { PathRecorder } from "./paths";
 import { msg, Notifier, type BookView } from "./notify";
+import { ammEventsFromLogs, fetchPoolMints, isPoolCreated, poolForMint, toTradeEvent, type AmmTrade } from "./pump/amm";
 import { curveProgress, mcapSol, priceSol, toSol } from "./pump/curve";
 import type { CompleteEvent, CreateEvent, PumpEvent, TradeEvent } from "./pump/events";
 import { tokenBalance } from "./reconcile";
@@ -71,6 +72,11 @@ export class Bot {
   private readonly snapshots: SnapshotRecorder | null;
   private readonly leaders: Set<string>;
   private readonly paths: PathRecorder | null;
+  private readonly mentions: MentionStream;
+  private poolMint = new Map<string, { mint: string; quoteMint: string }>(); // PumpSwap pool -> token
+  private ammTrades = 0;
+  private mentionTxs = 0;
+  private leaderTxs = 0;
   readonly notifier: Notifier;
   readonly startedAt = Date.now();
   paused = false; // set by /pause: no new entries, open positions still exit
@@ -85,6 +91,8 @@ export class Bot {
       ? new SnapshotRecorder(this.market, cfg.snapshotMcapSol, rev?.takeProfitMcapSol || 300, rev?.stopMcapSol || 30, cfg.snapshotHorizonMin)
       : null;
     this.paths = cfg.pathsMcapSol ? new PathRecorder(this.market, cfg.pathsMcapSol, this.leaders) : null;
+    this.mentions = new MentionStream(cfg.rpcWsUrl, (sig, logs, key) => this.onMentionLogs(sig, logs, key));
+    for (const w of this.leaders) this.mentions.add(w); // the leaders' PumpSwap trades
   }
 
   private symbolFor(mint: string): string {
@@ -139,6 +147,55 @@ export class Bot {
     }
   }
 
+  /** Do we still care about this migrated token's PumpSwap price? */
+  private needsPool(mint: string): boolean {
+    return Boolean(this.paths?.isTracked(mint)) || this.books.some((b) => b.tracker.positions.has(mint));
+  }
+
+  /** Transactions from the mention stream (leader wallets, watched pools): PumpSwap events only. */
+  private onMentionLogs(sig: string, logs: string[], key: string): void {
+    this.mentionTxs++;
+    if (this.leaders.has(key)) {
+      this.leaderTxs++;
+      log.debug(`leader tx ${sig.slice(0, 16)} via wallet subscription`);
+    }
+    for (const e of ammEventsFromLogs(logs)) {
+      if (isPoolCreated(e)) {
+        this.poolMint.set(e.pool, { mint: e.baseMint, quoteMint: e.quoteMint });
+        continue;
+      }
+      const info = this.poolMint.get(e.pool);
+      if (info) this.onAmmTrade(toTradeEvent(e, info.mint, info.quoteMint));
+      else if (this.leaders.has(e.user)) void this.resolvePool(e); // a pool we never saw created
+    }
+  }
+
+  private async resolvePool(e: AmmTrade): Promise<void> {
+    const info = await fetchPoolMints(this.cfg.rpcHttpUrl, e.pool);
+    if (!info) return void log.debug(`could not read pool ${e.pool}`);
+    this.poolMint.set(e.pool, { mint: info.baseMint, quoteMint: info.quoteMint });
+    this.onAmmTrade(toTradeEvent(e, info.baseMint, info.quoteMint));
+  }
+
+  /** A PumpSwap trade of a token we hold, record, or that a leader traded. */
+  private onAmmTrade(t: TradeEvent): void {
+    if (!t.solQuoted || t.mayhem) return;
+    this.ammTrades++;
+    const s = this.market.onTrade(t);
+    this.paths?.onTrade(s, t);
+    for (const book of this.books) {
+      const pos = book.tracker.positions.get(t.mint);
+      if (pos) {
+        pos.state = t;
+        this.checkExit(book, pos);
+      }
+      if ((book.p.kind === "copy" || book.p.kind === "callout") && book.p.copyWallets.has(t.user)) this.onLeaderTrade(book, t, true);
+    }
+    if (this.leaders.has(t.user)) {
+      log.debug(`leader PumpSwap ${t.isBuy ? "buy" : "sell"} ${this.symbolFor(t.mint)} ${toSol(t.solAmount).toFixed(3)} SOL · mcap ${mcapSol(t.virtualSolReserves, t.virtualTokenReserves).toFixed(0)} SOL`);
+    }
+  }
+
   /** revival strategy: an older token just climbed through the entry market cap. */
   private checkRevival(book: Book, s: MintState, t: TradeEvent): void {
     const p = book.p;
@@ -169,7 +226,7 @@ export class Bot {
   }
 
   /** copy / callout strategies: a leader wallet traded on a bonding curve. */
-  private onLeaderTrade(book: Book, t: TradeEvent): void {
+  private onLeaderTrade(book: Book, t: TradeEvent, amm = false): void {
     const key = `${t.user}:${t.mint}`;
     const held = book.leaderTokens.get(key) ?? 0n;
     const sol = toSol(t.solAmount);
@@ -179,7 +236,7 @@ export class Bot {
     if (book.p.kind === "callout") {
       if (t.isBuy) {
         book.leaderTokens.set(key, held + t.tokenAmount);
-        if (book.leaderEntries.has(t.mint) || book.entered.has(t.mint) || !t.solQuoted || t.mayhem) return;
+        if (amm || book.leaderEntries.has(t.mint) || book.entered.has(t.mint) || !t.solQuoted || t.mayhem) return;
         if (sol < book.p.copyMinBuySol || (book.p.maxMcapSol && mcap > book.p.maxMcapSol)) return;
         book.leaderEntries.set(t.mint, { mcap, at: Date.now(), who, leader: t.user });
         log.info(`[${book.name}] watching ${symbol}: ${who} bought at ${mcap.toFixed(0)} SOL, entry at ${(mcap * book.p.entryMultiple).toFixed(0)}`);
@@ -199,6 +256,7 @@ export class Bot {
     if (t.isBuy) {
       book.leaderTokens.set(key, held + t.tokenAmount);
       if (book.tracker.positions.has(t.mint)) return; // already following this token; don't add
+      if (amm && !book.p.copyAmmBuys) return; // migrated token: only its sells matter to us
       if (!t.solQuoted || t.mayhem) return;
       if (sol < book.p.copyMinBuySol) return void log.debug(`[${book.name}] skip ${who} buy of ${sol.toFixed(3)} SOL: too small`);
       if (book.p.maxMcapSol && mcap > book.p.maxMcapSol) return void log.debug(`[${book.name}] skip ${symbol}: mcap ${mcap.toFixed(0)} SOL`);
@@ -240,6 +298,13 @@ export class Bot {
   private onComplete(ev: CompleteEvent): void {
     this.watching.delete(ev.mint);
     this.paths?.onGraduate(ev.mint);
+    try {
+      const pool = poolForMint(ev.mint);
+      this.poolMint.set(pool, { mint: ev.mint, quoteMint: "So11111111111111111111111111111111111111112" });
+      if (this.needsPool(ev.mint)) this.mentions.add(pool); // keep pricing it on PumpSwap
+    } catch (e: any) {
+      log.warn(`no PumpSwap pool for ${ev.mint}: ${e.message}`);
+    }
     for (const book of this.books) {
       const pos = book.tracker.positions.get(ev.mint);
       if (pos) this.checkExit(book, pos, true);
@@ -307,6 +372,10 @@ export class Bot {
     for (const [mint, w] of this.watching) if (w.ageSec() > this.watchSec) this.watching.delete(mint);
     this.market.prune((mint) => this.snapshots?.isPending(mint) || this.paths?.isTracked(mint) || this.books.some((b) => b.tracker.positions.has(mint)));
     this.snapshots?.flush();
+    for (const [pool, info] of this.poolMint) {
+      if (this.mentions.has(pool) && !this.needsPool(info.mint)) this.mentions.remove(pool);
+    }
+    if (this.poolMint.size > 20_000) this.poolMint = new Map([...this.poolMint].slice(-10_000));
     for (const book of this.books) {
       for (const [mint, le] of book.leaderEntries) if (Date.now() - le.at > book.p.maxAgeSec * 1000) book.leaderEntries.delete(mint);
     }
@@ -319,7 +388,7 @@ export class Bot {
     for (const book of this.books) {
       log.info(`[stats] [${book.name}] ${book.tracker.summary()} balance=${book.executor.balanceSol.toFixed(4)} SOL`);
     }
-    log.info(`[stats] watching=${this.watching.size} tracked=${this.market.size} snapshots_pending=${this.snapshots?.pendingCount ?? 0} paths=${this.paths?.size ?? 0}`);
+    log.info(`[stats] watching=${this.watching.size} tracked=${this.market.size} snapshots_pending=${this.snapshots?.pendingCount ?? 0} paths=${this.paths?.size ?? 0} mentions=${this.mentions.size} mention_txs=${this.mentionTxs} leader_txs=${this.leaderTxs} amm_trades=${this.ammTrades}`);
   }
 
   /** Telegram commands. Read-only ones are open to everyone in the bot's chats. */

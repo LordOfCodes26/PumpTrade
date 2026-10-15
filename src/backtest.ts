@@ -60,6 +60,7 @@ interface Spec {
   noNewHighMin?: number; // exit if no new high for this long
   maxHoldMin?: number;
   withLeader?: "proportional" | "all"; // follow leader sells
+  holdThroughMigration?: boolean; // keep holding on PumpSwap instead of selling at migration
 }
 
 interface Trade { mint: string; sym: string; pnl: number; ret: number; holdMin: number; exit: string }
@@ -104,7 +105,10 @@ function simulate(seg: Seg, sp: Spec): Trade | null {
     const x = evs[i], m = x.m;
     lastT = x.t;
     if (m > high) { high = m; highT = x.t; }
-    if (x.k === "grad") { sellAt(m, left); exit = "migration"; break; }
+    if (x.k === "grad") {
+      if (!sp.holdThroughMigration) { sellAt(m, left); exit = "migration"; break; }
+      continue;
+    }
     const stop = Math.max(sp.stopMcap ?? 0, sp.stopAtLeaderEntry ? leaderEntry : 0, sp.stopPct ? entryM * (1 - sp.stopPct / 100) : 0);
     if (stop && m <= stop) { sellAt(m, left); exit = "stop"; break; }
     if (sp.tpMcap && m >= sp.tpMcap) { sellAt(m, left); exit = "take profit"; break; }
@@ -139,10 +143,13 @@ const presets: Spec[] = [
   { name: "copy: 30 stop + no new high 60m", entry: leaderMain, stopMcap: 30, noNewHighMin: 60 },
   { name: "copy: 30 stop + no new high 180m", entry: leaderMain, stopMcap: 30, noNewHighMin: 180 },
   { name: "copy: 35 stop + trail 40% after 3x", entry: leaderMain, stopMcap: 35, trail: { afterX: 3, pct: 40 } },
+  { name: "copy: follow sells, hold through migration", entry: leaderMain, withLeader: "proportional", stopPct: 50, maxHoldMin: 720, holdThroughMigration: true },
+  { name: "copy: 30 stop + trail 30% after 2x, through migration", entry: leaderMain, stopMcap: 30, trail: { afterX: 2, pct: 30 }, holdThroughMigration: true },
   // the leader's callout advice
   { name: "callout 2x: stop at his entry, migration", entry: { kind: "callout", mult: 2, maxMult: 2.5, maxLeaderMcap: 60 }, stopAtLeaderEntry: true, withLeader: "all" },
   { name: "callout 2x: stop -30%, migration", entry: { kind: "callout", mult: 2, maxMult: 2.5, maxLeaderMcap: 60 }, stopPct: 30 },
   { name: "callout 2x: stop his entry + trail 30% after 1.5x", entry: { kind: "callout", mult: 2, maxMult: 2.5, maxLeaderMcap: 60 }, stopAtLeaderEntry: true, trail: { afterX: 1.5, pct: 30 } },
+  { name: "callout 2x: stop his entry + trail 30% after 3x, through migration", entry: { kind: "callout", mult: 2, maxMult: 2.5, maxLeaderMcap: 60 }, stopAtLeaderEntry: true, trail: { afterX: 3, pct: 30 }, holdThroughMigration: true },
   { name: "callout 1.5x: stop his entry, migration", entry: { kind: "callout", mult: 1.5, maxMult: 1.9, maxLeaderMcap: 60 }, stopAtLeaderEntry: true, withLeader: "all" },
   // our own selection at the 45 SOL crossing (no leader needed)
   { name: "cross: any, 30/300", entry: { kind: "cross", filter: () => true }, stopMcap: 30, tpMcap: 300 },

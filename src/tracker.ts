@@ -63,7 +63,7 @@ export class Tracker {
   exitReason(pos: Position, valueSol: number, graduated: boolean): string | null {
     const pct = (valueSol / pos.costSol - 1) * 100;
     const p = `${pct >= 0 ? "+" : ""}${pct.toFixed(0)}%`;
-    if (graduated) return `graduated ${p}`;
+    if (graduated && !this.p.holdThroughMigration) return `migration ${p}`;
     const mcap = mcapSol(pos.state.virtualSolReserves, pos.state.virtualTokenReserves);
     if (this.p.takeProfitMcapSol && mcap >= this.p.takeProfitMcapSol) return `take profit ${p}`;
     if (this.p.stopMcapSol && mcap <= this.p.stopMcapSol) return `stop loss ${p}`;

@@ -1,10 +1,10 @@
 // Record price paths for backtesting. A token starts being recorded when it crosses the trigger
-// market cap (45 SOL) or when a leader buys it, and is followed for HORIZON_H hours or until it
-// graduates. Lines go to data/paths/YYYY-MM-DD.jsonl:
+// market cap (45 SOL) or when a leader buys it, and is followed for 12 hours; after migration it
+// continues with PumpSwap prices. Lines go to data/paths/YYYY-MM-DD.jsonl:
 //   {"k":"start","mint","t","m","sym","age","exact","ath","tr5","b5","s5","buyers","dev","why"}
 //   {"k":"p","mint","t","m"}                      price point (market cap, SOL)
 //   {"k":"lb"|"ls","mint","t","m","w","sol","share"}   leader buy / sell (share = part of its bag sold)
-//   {"k":"grad","mint","t"}                       curve completed (migration)
+//   {"k":"grad","mint","t"}                       curve completed (migration); later points are PumpSwap
 import { appendFile, mkdirSync } from "node:fs";
 import type { Market, MintState } from "./market";
 import { toSol } from "./pump/curve";
@@ -94,11 +94,12 @@ export class PathRecorder {
 
   onGraduate(mint: string): void {
     if (!this.tracked.has(mint)) return;
-    this.write({ k: "grad", mint, t: Date.now() });
-    this.tracked.delete(mint);
+    this.write({ k: "grad", mint, t: Date.now() }); // keep following: PumpSwap prices come next
   }
 
   isTracked(mint: string): boolean {
+    const tr = this.tracked.get(mint);
+    if (tr && Date.now() > tr.until) this.tracked.delete(mint);
     return this.tracked.has(mint);
   }
 

@@ -109,3 +109,12 @@ The bot records price paths to `data/paths/YYYY-MM-DD.jsonl`: every token that c
 per 2% move and every leader buy / sell. `npm run backtest` replays them through the presets in
 `src/backtest.ts` (copy, callout and own-selection variants with different stops, trailing
 stops, partial sells and time stops) and ranks them; `--detail <preset>` lists the trades.
+
+## PumpSwap (after migration)
+
+Migrated tokens trade on PumpSwap. A second, low-traffic WebSocket subscribes only to the leader
+wallets and to the pools of migrated tokens the bot holds or records (`MentionStream` in
+`src/listener.ts`). Pool trades are normalized to the curve trade shape (`src/pump/amm.ts`), so
+positions, exits and price recording continue after migration. copy holds through migration and
+follows the leader's PumpSwap sells (`COPY_HOLD_THROUGH_MIGRATION`); callout and revival sell at
+migration unless configured otherwise.
