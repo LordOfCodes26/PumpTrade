@@ -10,6 +10,7 @@ const SOL_QUOTE = "11111111111111111111111111111111";
 export interface CreateEvent {
   name: string;
   symbol: string;
+  uri: string;
   mint: string;
   user: string;
   creator: string;
@@ -55,6 +56,7 @@ export function eventsFromLogs(logs: string[]): PumpEvent[] {
           data: {
             name: d.name,
             symbol: d.symbol,
+            uri: d.uri,
             mint: str(d.mint),
             user: str(d.user),
             creator: str(d.creator),

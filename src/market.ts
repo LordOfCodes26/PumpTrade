@@ -4,6 +4,13 @@ import { mcapSol, toSol } from "./pump/curve";
 import type { CreateEvent, TradeEvent } from "./pump/events";
 
 const MAX_BUYERS = 1_000; // cap per token to bound memory
+const HIST_FROM_MCAP = 25; // keep per-trade history only for tokens that got this far
+const HIST_MS = 60 * 60_000;
+const HIST_MAX = 3_000;
+const MAX_WALLETS = 3_000; // per token, for holder balances
+
+/** One trade, kept for feature calculation (market cap after the trade). */
+export interface HistTrade { t: number; m: number; sol: number; buy: boolean; user: string }
 const IDLE_PRUNE_MS = 60 * 60_000;
 
 export interface MintState {
@@ -20,6 +27,11 @@ export interface MintState {
   lastTradeAt: number;
   last: TradeEvent;
   minutes: { minute: number; buySol: number; sellSol: number; trades: number }[]; // last 5 minutes
+  hist: HistTrade[]; // last 60 minutes, once mcap reached HIST_FROM_MCAP
+  firstAt30: number | null; // when mcap first reached 30 SOL (while we watched)
+  totalBuySol: number;
+  totalSellSol: number;
+  balances: Map<string, bigint>; // wallet -> tokens, from the trades we saw (transfers are invisible)
 }
 
 export class Market {
@@ -41,7 +53,8 @@ export class Market {
       s = {
         mint: t.mint, firstSeenAt: now, createdAt: pc?.at ?? null, create: pc?.ev ?? null,
         mcap: m, prevMcap: m, athMcap: m, trades: 0, buyers: new Set(), devSold: false,
-        lastTradeAt: now, last: t, minutes: [],
+        lastTradeAt: now, last: t, minutes: [], hist: [], firstAt30: null, totalBuySol: 0, totalSellSol: 0,
+        balances: new Map(),
       };
       this.mints.set(t.mint, s);
     }
@@ -53,6 +66,18 @@ export class Market {
     if (!t.isBuy && s.create && (t.user === s.create.user || t.user === s.create.creator)) s.devSold = true;
     s.lastTradeAt = now;
     s.last = t;
+    const sol = toSol(t.solAmount);
+    if (t.isBuy) s.totalBuySol += sol;
+    else s.totalSellSol += sol;
+    const bal = (s.balances.get(t.user) ?? 0n) + (t.isBuy ? t.tokenAmount : -t.tokenAmount);
+    if (bal > 0n) {
+      if (s.balances.has(t.user) || s.balances.size < MAX_WALLETS) s.balances.set(t.user, bal);
+    } else s.balances.delete(t.user);
+    if (s.firstAt30 === null && m >= 30) s.firstAt30 = now;
+    if (s.hist.length || m >= HIST_FROM_MCAP) {
+      s.hist.push({ t: now, m, sol, buy: t.isBuy, user: t.user });
+      while (s.hist.length && (s.hist[0].t < now - HIST_MS || s.hist.length > HIST_MAX)) s.hist.shift();
+    }
 
     const minute = Math.floor(now / 60_000);
     let b = s.minutes.at(-1);

@@ -2,6 +2,8 @@
 // tends to buy): what it looked like at the crossing, whether a leader bought it, and what
 // happened over the next horizonMin minutes. Rows go to data/snapshots.csv once that time is over.
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { historyFeatures, holderFeatures, metadataFeatures } from "./features";
+import { log } from "./log";
 import type { Market, MintState } from "./market";
 
 const LOG = "data/snapshots.csv";
@@ -12,7 +14,15 @@ const COLUMNS = [
   "crossed_at", "mint", "symbol", "age_sec", "age_exact", "mcap", "ath_mcap_seen", "drawdown_from_ath_pct",
   "trades_5m", "buy_sol_5m", "sell_sol_5m", "unique_buyers_seen", "dev_sold",
   "leader_bought", "leader_delay_sec", "horizon_min", "max_mcap", "min_mcap", "first_hit", "complete",
+  // trade history without the leaders' own trades
+  "trades_5m_x", "buy_sol_5m_x", "sell_sol_5m_x", "traders_5m", "trades_15m", "buy_sol_15m", "sell_sol_15m", "traders_15m",
+  "trades_60m", "buy_sol_60m", "sell_sol_60m", "traders_60m", "max_buy_15m", "avg_buy_15m",
+  "mcap_5m_ago", "mcap_15m_ago", "mcap_30m_ago", "mcap_60m_ago", "min_mcap_60m", "min_since_30",
+  "total_buy_sol", "total_sell_sol", "total_trades",
+  // holders from traded balances; socials looked up for tokens >= ENRICH_MIN_AGE_SEC old or bought by a leader
+  "holders", "top1_pct", "top10_pct", "holders_over_1pct", "dev_hold_pct", "has_twitter", "has_website", "has_telegram", "desc_len",
 ];
+const ENRICH_MIN_AGE_SEC = 240;
 
 interface Pending {
   at: number;
@@ -21,6 +31,7 @@ interface Pending {
   minMcap: number;
   firstHit: string; // "up" (reached upMcap), "down" (fell to downMcap), "" = neither yet
   leaderDelay: number | null;
+  enriched: boolean;
 }
 
 export class SnapshotRecorder {
@@ -35,6 +46,7 @@ export class SnapshotRecorder {
     private upMcap: number, // outcome levels, e.g. 300 (take profit) and 30 (stop)
     private downMcap: number,
     private horizonMin = 360, // slowcooks: the leader's picks rarely resolve within an hour
+    private leaders: Set<string> = new Set(),
   ) {
     this.horizonMs = horizonMin * 60_000;
     mkdirSync("data", { recursive: true });
@@ -46,6 +58,8 @@ export class SnapshotRecorder {
     this.lastLeaderBuy.set(mint, now);
     const p = this.pending.get(mint);
     if (p && p.leaderDelay === null) p.leaderDelay = (now - p.at) / 1000;
+    const s = this.market.get(mint);
+    if (p && s) this.enrich(s, p); // a leader pick: always look it up
   }
 
   onTrade(s: MintState): void {
@@ -64,7 +78,9 @@ export class SnapshotRecorder {
     const age = this.market.ageSec(s);
     const recent = this.market.recent(s);
     const leaderAt = this.lastLeaderBuy.get(s.mint);
-    this.pending.set(s.mint, {
+    const hist = historyFeatures(s, this.leaders);
+    const holders = holderFeatures(s, this.leaders);
+    const fresh = {
       at: now,
       maxMcap: s.mcap,
       minMcap: s.mcap,
@@ -84,8 +100,43 @@ export class SnapshotRecorder {
         sell_sol_5m: recent.sellSol.toFixed(2),
         unique_buyers_seen: s.buyers.size,
         dev_sold: s.create ? (s.devSold ? 1 : 0) : "",
-      },
+        trades_5m_x: hist.trades_5m, buy_sol_5m_x: hist.buy_sol_5m, sell_sol_5m_x: hist.sell_sol_5m,
+        ...holders,
+        ...Object.fromEntries(Object.entries(hist).filter(([k]) => !/_5m$/.test(k) || k === "traders_5m").map(([k, v]) => [k, Number.isNaN(v) ? "" : v])),
+      } as Record<string, string | number>,
+      enriched: false,
+    };
+    this.pending.set(s.mint, fresh);
+    if (age.sec >= ENRICH_MIN_AGE_SEC || fresh.leaderDelay !== null) this.enrich(s, fresh);
+  }
+
+  // ---- background lookups (token metadata / socials), at most 2 at a time ----
+  private queue: (() => Promise<void>)[] = [];
+  private running = 0;
+
+  private enrich(s: MintState, p: Pending): void {
+    const uri = s.create?.uri ?? "";
+    if (p.enriched || !uri) return; // metadata known only for tokens whose launch we saw
+    p.enriched = true;
+    this.queue.push(async () => {
+      try {
+        Object.assign(p.row, await metadataFeatures(uri));
+      } catch (e: any) {
+        log.debug(`metadata lookup failed for ${s.mint}: ${e.message}`); // slow or missing: leave blank
+      }
     });
+    this.pump();
+  }
+
+  private pump(): void {
+    while (this.running < 2 && this.queue.length) {
+      const job = this.queue.shift()!;
+      this.running++;
+      void job().finally(() => {
+        this.running--;
+        setTimeout(() => this.pump(), 300);
+      });
+    }
   }
 
   /** Write snapshots whose hour is over (or all of them on shutdown, marked incomplete). */

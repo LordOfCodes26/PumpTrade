@@ -88,7 +88,7 @@ export class Bot {
     this.leaders = new Set(cfg.strategies.flatMap((p) => [...p.copyWallets]));
     const rev = cfg.strategies.find((p) => p.kind === "revival");
     this.snapshots = cfg.snapshotMcapSol
-      ? new SnapshotRecorder(this.market, cfg.snapshotMcapSol, rev?.takeProfitMcapSol || 300, rev?.stopMcapSol || 30, cfg.snapshotHorizonMin)
+      ? new SnapshotRecorder(this.market, cfg.snapshotMcapSol, rev?.takeProfitMcapSol || 300, rev?.stopMcapSol || 30, cfg.snapshotHorizonMin, this.leaders)
       : null;
     this.paths = cfg.pathsMcapSol ? new PathRecorder(this.market, cfg.pathsMcapSol, this.leaders) : null;
     this.mentions = new MentionStream(cfg.rpcWsUrl, (sig, logs, key) => this.onMentionLogs(sig, logs, key));
