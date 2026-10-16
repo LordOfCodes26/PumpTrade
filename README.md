@@ -118,3 +118,10 @@ wallets and to the pools of migrated tokens the bot holds or records (`MentionSt
 positions, exits and price recording continue after migration. copy holds through migration and
 follows the leader's PumpSwap sells (`COPY_HOLD_THROUGH_MIGRATION`); callout and revival sell at
 migration unless configured otherwise.
+
+## Dashboard
+
+The bot serves a live, read-only monitoring page on `http://127.0.0.1:8080` (`DASHBOARD_PORT`):
+strategy equity and charts, open positions with live PnL, a trade feed, the leader's trades, the
+callout watchlist and data counters. It listens on localhost only; open it via VS Code port
+forwarding (Ports panel) or `ssh -L 8080:127.0.0.1:8080 <server>`.

@@ -4,6 +4,9 @@ import { PUMP_PROGRAM_ID } from "@pump-fun/pump-sdk";
 import { eventsFromLogs, type PumpEvent } from "./pump/events";
 import { log } from "./log";
 
+/** Health of the main pump.fun stream, for the dashboard. */
+export const streamHealth = { connectedAt: 0, lastMessageAt: 0, reconnects: 0 };
+
 export function streamEvents(wsUrl: string, onEvent: (sig: string, ev: PumpEvent) => void): void {
   let backoff = 1_000;
 
@@ -19,6 +22,7 @@ export function streamEvents(wsUrl: string, onEvent: (sig: string, ev: PumpEvent
     ws.on("pong", () => (alive = true));
     ws.on("open", () => {
       backoff = 1_000;
+      streamHealth.connectedAt = Date.now();
       ws.send(JSON.stringify({
         jsonrpc: "2.0",
         id: 1,
@@ -29,6 +33,7 @@ export function streamEvents(wsUrl: string, onEvent: (sig: string, ev: PumpEvent
     });
     ws.on("message", (raw) => {
       alive = true;
+      streamHealth.lastMessageAt = Date.now();
       const msg = JSON.parse(raw.toString());
       if (msg.method !== "logsNotification") return;
       const value = msg.params.result.value;
@@ -38,6 +43,7 @@ export function streamEvents(wsUrl: string, onEvent: (sig: string, ev: PumpEvent
     ws.on("error", (e) => log.warn(`websocket error: ${e.message}`));
     ws.on("close", () => {
       clearInterval(ping);
+      streamHealth.reconnects++;
       log.warn(`websocket closed; reconnecting in ${backoff / 1000}s`);
       setTimeout(connect, backoff);
       backoff = Math.min(backoff * 2, 30_000);

@@ -5,7 +5,8 @@
 import { CommandListener, type Command } from "./commands";
 import { loadConfig, type Config, type StrategyParams } from "./config";
 import { PaperExecutor } from "./executor";
-import { MentionStream, streamEvents } from "./listener";
+import { Dashboard } from "./dashboard";
+import { MentionStream, streamEvents, streamHealth } from "./listener";
 import { log } from "./log";
 import { Market, type MintState } from "./market";
 import { PathRecorder } from "./paths";
@@ -75,6 +76,11 @@ export class Bot {
   private readonly mentions: MentionStream;
   private poolMint = new Map<string, { mint: string; quoteMint: string }>(); // PumpSwap pool -> token
   private ammTrades = 0;
+  // dashboard
+  dashboard: Dashboard | null = null;
+  private feed: Record<string, unknown>[] = []; // our buys / sells, newest first
+  private leaderFeed: Record<string, unknown>[] = []; // leader trades, newest first
+  private equityHistory = new Map<string, [number, number][]>(); // strategy -> [time, equity]
   private mentionTxs = 0;
   private leaderTxs = 0;
   readonly notifier: Notifier;
@@ -114,6 +120,7 @@ export class Bot {
     if (t.solQuoted && !t.mayhem) {
       const s = this.market.onTrade(t);
       if (t.isBuy && this.leaders.has(t.user)) this.snapshots?.onLeaderBuy(t.mint); // before onTrade: it may be the crossing
+      if (this.leaders.has(t.user)) this.pushLeader(t, "curve");
       this.snapshots?.onTrade(s);
       this.paths?.onTrade(s, t);
       for (const book of this.books) {
@@ -192,6 +199,7 @@ export class Bot {
       if ((book.p.kind === "copy" || book.p.kind === "callout") && book.p.copyWallets.has(t.user)) this.onLeaderTrade(book, t, true);
     }
     if (this.leaders.has(t.user)) {
+      this.pushLeader(t, "PumpSwap");
       log.debug(`leader PumpSwap ${t.isBuy ? "buy" : "sell"} ${this.symbolFor(t.mint)} ${toSol(t.solAmount).toFixed(3)} SOL · mcap ${mcapSol(t.virtualSolReserves, t.virtualTokenReserves).toFixed(0)} SOL`);
     }
   }
@@ -292,6 +300,7 @@ export class Bot {
         `${priceSol(t.virtualSolReserves, t.virtualTokenReserves).toExponential(3)}  fee=${t.feeBps}bps  (${reason})  ${t.mint}`,
     );
     if (this.cfg.telegramTrades) this.notifier.send(msg.buy(book.name, symbol, t.mint, size, reason));
+    this.pushFeed({ type: "buy", strategy: book.name, symbol, mint: t.mint, sol: size, reason });
     return pos;
   }
 
@@ -331,10 +340,77 @@ export class Bot {
         msg.sell(book.name, pos.symbol, pos.mint, pnl, pct, reason.replace(/\s*[+-]\d+%$/, ""), pos.holdSec(), book.executor.balanceSol),
       );
     }
+    this.pushFeed({ type: "sell", strategy: book.name, symbol: pos.symbol, mint: pos.mint, pnl, pct: (proceeds / cost - 1) * 100, reason });
     log.info(
       `[${book.name}] SELL ${pos.symbol.padEnd(10)} ${pnl >= 0 ? "+" : ""}${pnl.toFixed(4)} SOL  (${reason})  ` +
         `balance=${book.executor.balanceSol.toFixed(4)} SOL`,
     );
+  }
+
+  private pushFeed(item: Record<string, unknown>): void {
+    this.feed.unshift({ t: Date.now(), ...item });
+    if (this.feed.length > 100) this.feed.pop();
+    this.dashboard?.push();
+  }
+
+  private pushLeader(t: TradeEvent, venue: string): void {
+    this.leaderFeed.unshift({
+      t: Date.now(), isBuy: t.isBuy, symbol: this.symbolFor(t.mint), mint: t.mint, sol: toSol(t.solAmount),
+      mcap: mcapSol(t.virtualSolReserves, t.virtualTokenReserves), venue,
+    });
+    if (this.leaderFeed.length > 60) this.leaderFeed.pop();
+    this.dashboard?.push();
+  }
+
+  /** Record each strategy's equity once a minute for the dashboard charts (last 24 h). */
+  sampleEquity(): void {
+    const now = Date.now();
+    for (const b of this.books) {
+      const h = this.equityHistory.get(b.name) ?? [];
+      h.push([now, +(b.executor.balanceSol + b.openValueSol()).toFixed(4)]);
+      if (h.length > 1440) h.shift();
+      this.equityHistory.set(b.name, h);
+    }
+  }
+
+  /** Everything the dashboard shows. No secrets. */
+  state(): unknown {
+    const now = Date.now();
+    const positions = this.books.flatMap((b) =>
+      [...b.tracker.positions.values()].map((p) => {
+        const value = b.executor.quoteSell(p.state, p.tokens);
+        return {
+          strategy: b.name, symbol: p.symbol, mint: p.mint, costSol: p.costSol, valueSol: value,
+          pct: (value / p.costSol - 1) * 100, holdSec: p.holdSec(), reason: p.reason,
+          mcap: mcapSol(p.state.virtualSolReserves, p.state.virtualTokenReserves),
+        };
+      }));
+    const watching = this.books.flatMap((b) =>
+      [...b.leaderEntries].map(([mint, le]) => ({
+        symbol: this.symbolFor(mint), mint, leaderMcap: le.mcap, target: le.mcap * b.p.entryMultiple,
+        mcapNow: this.market.get(mint)?.mcap ?? 0, ageSec: (now - le.at) / 1000,
+      })));
+    return {
+      now, uptimeSec: (now - this.startedAt) / 1000, paused: this.paused,
+      health: {
+        reconnects: streamHealth.reconnects,
+        lastMessageAgoSec: streamHealth.lastMessageAt ? (now - streamHealth.lastMessageAt) / 1000 : null,
+        mentions: this.mentions.size,
+      },
+      books: this.books.map((b) => {
+        const v = b.view();
+        return { name: b.name, equity: v.equitySol, balance: v.balanceSol, start: v.startBalanceSol, stats: v.stats, open: v.open, maxOpen: v.maxOpen, history: this.equityHistory.get(b.name) ?? [] };
+      }),
+      positions,
+      trades: this.books.flatMap((b) => b.tracker.history).sort((a, b) => b.closedAt - a.closedAt).slice(0, 30),
+      feed: this.feed,
+      leader: this.leaderFeed,
+      watching,
+      data: {
+        snapshotsPending: this.snapshots?.pendingCount ?? 0, pathsTracked: this.paths?.size ?? 0, tokensTracked: this.market.size,
+        leaderTxs: this.leaderTxs, ammTrades: this.ammTrades,
+      },
+    };
   }
 
   private reconciling = false;
@@ -498,6 +574,9 @@ function main(): void {
   setInterval(() => bot.housekeeping(), 5_000);
   setInterval(() => void bot.reconcileLeaders(), 120_000);
   setInterval(() => bot.stats(), 60_000);
+  setInterval(() => bot.sampleEquity(), 60_000);
+  bot.sampleEquity();
+  if (cfg.dashboardPort) bot.dashboard = new Dashboard(() => bot.state(), cfg.dashboardHost, cfg.dashboardPort);
 
   if (bot.notifier.enabled) {
     log.info(`posting to Telegram chat ${cfg.telegramChatId}`);

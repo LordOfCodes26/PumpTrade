@@ -213,6 +213,8 @@ export function loadConfig() {
     paperSlippageBps: num("PAPER_SLIPPAGE_BPS", 200),
     snapshotMcapSol: num("SNAPSHOT_MCAP_SOL", 45), // 0 disables data/snapshots.csv
     snapshotHorizonMin: num("SNAPSHOT_HORIZON_MIN", 360),
+    dashboardPort: num("DASHBOARD_PORT", 8080), // 0 disables the monitoring page
+    dashboardHost: str("DASHBOARD_HOST", "127.0.0.1"), // local only; use VS Code port forwarding / SSH tunnel
     pathsMcapSol: num("PATHS_MCAP_SOL", 45), // record price paths for backtesting (0 disables)
     rpcHttpUrl: str("RPC_HTTP_URL") || (process.env.RPC_WS_URL || "wss://api.mainnet-beta.solana.com").replace(/^ws/, "http"),
 
