@@ -5,3 +5,4 @@ __pycache__/
 data/
 scratch/
 node_modules/
+data/bot.pid

@@ -14,6 +14,18 @@ cp .env.example .env   # then edit settings
 
 ## Run
 
+For long runs use the control script; the bot keeps running when the terminal or editor closes:
+
+```bash
+./bot.sh start      # detached; log in data/bot.log
+./bot.sh status     # pid + latest stats
+./bot.sh log        # follow the log
+./bot.sh restart    # graceful stop (archives log + trade CSVs to data/archive/), then start
+./bot.sh stop
+```
+
+Or in the foreground:
+
 ```bash
 npm run watch        # print live launches, trades, graduations
 npm start            # paper trade; results go to data/trades_<strategy>.csv

@@ -89,7 +89,8 @@ export class Bot {
 
   constructor(private cfg: Config) {
     this.books = cfg.strategies.map((p) => new Book(p, cfg.paperSlippageBps));
-    this.watchSec = Math.max(60, ...cfg.strategies.map((p) => p.maxAgeSec));
+    // New-token watches feed only the filter strategies (early, mcap).
+    this.watchSec = Math.max(60, ...cfg.strategies.filter((p) => p.kind === "filter").map((p) => p.maxAgeSec));
     this.notifier = new Notifier(cfg.telegramBotToken, cfg.telegramChatId);
     this.leaders = new Set(cfg.strategies.flatMap((p) => [...p.copyWallets]));
     const rev = cfg.strategies.find((p) => p.kind === "revival");
