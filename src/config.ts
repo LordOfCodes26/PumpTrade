@@ -246,10 +246,10 @@ export function loadConfig() {
     trailAfterX: num("SLOWCOOK_TRAIL_AFTER_X", 2),
     trailPct: num("SLOWCOOK_TRAIL_PCT", 30),
     slowcook: {
-      minAgeSec: num("SLOWCOOK_MIN_AGE_SEC", 600),
+      minAgeSec: num("SLOWCOOK_MIN_AGE_SEC", 1800),
       maxTop10Pct: num("SLOWCOOK_MAX_TOP10_PCT", 20),
-      maxBuy15mSol: num("SLOWCOOK_MAX_BUY_15M_SOL", 2),
-      minMinSince30: num("SLOWCOOK_MIN_MINUTES_FROM_30", 2),
+      maxBuy15mSol: num("SLOWCOOK_MAX_BUY_15M_SOL", 1.5),
+      minMinSince30: num("SLOWCOOK_MIN_MINUTES_FROM_30", 5),
       maxBuySol5m: num("SLOWCOOK_MAX_BUY_SOL_5M", 7),
     },
     ...shared,

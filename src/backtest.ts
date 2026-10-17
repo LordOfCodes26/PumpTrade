@@ -40,6 +40,7 @@ function load(files: string[]): Seg[] {
       } else seg.evs.push({ t: o.t, m: o.m, k: o.k, share: o.share, sol: o.sol });
     }
   }
+  for (const s of segs) s.evs.sort((a, b) => a.t - b.t); // sells are written after an async balance lookup
   return segs;
 }
 

@@ -71,7 +71,7 @@ sold its whole bag.
 **callout15** is the same as callout but buys at 1.5x the leader's entry (max 1.9x).
 
 **slowcook** needs no leader: at the 45 SOL crossing it buys tokens that look like the leader's
-picks (10+ min old, took 2+ min to climb from 30 SOL, top-10 holders <= 20%, no buy above 2 SOL
+picks (30+ min old, took 5+ min to climb from 30 SOL, top-10 holders <= 20%, no buy above 1.5 SOL
 in 15 min, <= 7 SOL bought in 5 min). Exits: 30 SOL stop, 30% trailing stop after a 2x, 12 h max
 hold, held through migration. early, mcap and revival lost money in testing and are off.
 

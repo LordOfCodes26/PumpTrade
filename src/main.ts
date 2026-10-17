@@ -98,7 +98,7 @@ export class Bot {
     this.snapshots = cfg.snapshotMcapSol
       ? new SnapshotRecorder(this.market, cfg.snapshotMcapSol, rev?.takeProfitMcapSol || 300, rev?.stopMcapSol || 30, cfg.snapshotHorizonMin, this.leaders)
       : null;
-    this.paths = cfg.pathsMcapSol ? new PathRecorder(this.market, cfg.pathsMcapSol, this.leaders) : null;
+    this.paths = cfg.pathsMcapSol ? new PathRecorder(this.market, cfg.pathsMcapSol, this.leaders, (t) => this.leaderRemaining(t)) : null;
     this.mentions = new MentionStream(cfg.rpcWsUrl, (sig, logs, key) => this.onMentionLogs(sig, logs, key));
     for (const w of this.leaders) this.mentions.add(w); // the leaders' PumpSwap trades
   }
@@ -276,15 +276,17 @@ export class Bot {
         log.info(`[${book.name}] watching ${symbol}: ${who} bought at ${mcap.toFixed(0)} SOL, entry at ${(mcap * book.p.entryMultiple).toFixed(0)}`);
         return;
       }
-      const left = held > t.tokenAmount ? held - t.tokenAmount : 0n;
-      if (left > 0n) return void book.leaderTokens.set(key, left); // partial sells: keep holding to migration
-      book.leaderTokens.delete(key);
-      book.leaderEntries.delete(t.mint); // leader is out: don't enter later
-      const pos = book.tracker.positions.get(t.mint);
-      if (pos && book.p.exitWithLeader) {
-        pos.state = t;
-        this.sell(book, pos, pos.tokens, `leader exited · ${who} sold the rest · mcap ${mcap.toFixed(0)} SOL`);
-      }
+      const est = held > t.tokenAmount ? held - t.tokenAmount : 0n; // our own tally, fallback only
+      if (est > 0n) book.leaderTokens.set(key, est);
+      else book.leaderTokens.delete(key);
+      void this.leaderRemaining(t).then((rem) => {
+        if ((rem ?? est) > 0n) return; // partial sell: keep holding to migration
+        book.leaderEntries.delete(t.mint); // leader is out: don't enter later
+        const pos = book.tracker.positions.get(t.mint);
+        if (pos && book.p.exitWithLeader) {
+          this.sell(book, pos, pos.tokens, `leader exited · ${who} holds none${rem === null ? " (estimated)" : ""} · mcap ${mcap.toFixed(0)} SOL`);
+        }
+      });
       return;
     }
     if (t.isBuy) {
@@ -299,16 +301,19 @@ export class Bot {
       return;
     }
     // Leader sold: sell the same share of our position.
-    const share = held > 0n ? Math.min(1, Number(t.tokenAmount) / Number(held)) : 1;
+    const estShare = held > 0n ? Math.min(1, Number(t.tokenAmount) / Number(held)) : 1; // fallback only
     const left = held > t.tokenAmount ? held - t.tokenAmount : 0n;
     if (left > 0n) book.leaderTokens.set(key, left);
     else book.leaderTokens.delete(key);
-    const pos = book.tracker.positions.get(t.mint);
-    if (!pos) return;
-    pos.state = t;
-    const detail = `${who} sold ${(share * 100).toFixed(0)}% of bag · mcap ${mcap.toFixed(0)} SOL`;
-    if (share >= 0.95) this.sell(book, pos, pos.tokens, `leader sold · ${detail}`);
-    else this.sell(book, pos, (pos.tokens * BigInt(Math.round(share * 10_000))) / 10_000n, `leader sold part · ${detail}`);
+    if (!book.tracker.positions.has(t.mint)) return;
+    void this.leaderRemaining(t).then((rem) => {
+      const pos = book.tracker.positions.get(t.mint); // may have closed meanwhile; its state is the latest trade
+      if (!pos) return;
+      const share = rem === null ? estShare : Number(t.tokenAmount) / Number(t.tokenAmount + rem);
+      const detail = `${who} sold ${(share * 100).toFixed(0)}% of bag${rem === null ? " (estimated)" : ""} · mcap ${mcap.toFixed(0)} SOL`;
+      if (share >= 0.95) this.sell(book, pos, pos.tokens, `leader sold · ${detail}`);
+      else this.sell(book, pos, (pos.tokens * BigInt(Math.round(share * 10_000))) / 10_000n, `leader sold part · ${detail}`);
+    });
   }
 
   private enter(book: Book, symbol: string, t: TradeEvent, reason: string): Position | undefined {
@@ -439,6 +444,26 @@ export class Bot {
     };
   }
 
+  private remainingCache = new Map<string, { at: number; p: Promise<bigint | null> }>();
+
+  /**
+   * The leader's token balance right after one of its sells, read from the chain ("processed",
+   * so it already includes that sell). Its bag can be bigger than the buys we saw (bought before
+   * the bot started, or during a disconnect), so this, not our own tally, decides what share it
+   * sold. One lookup per sell, shared by all strategies. null if the RPC call failed.
+   */
+  leaderRemaining(t: TradeEvent): Promise<bigint | null> {
+    const key = `${t.user}:${t.mint}:${t.tokenAmount}`;
+    const now = Date.now();
+    for (const [k, v] of this.remainingCache) if (now - v.at > 30_000) this.remainingCache.delete(k);
+    let c = this.remainingCache.get(key);
+    if (!c) {
+      c = { at: now, p: tokenBalance(this.cfg.rpcHttpUrl, t.user, t.mint, "processed") };
+      this.remainingCache.set(key, c);
+    }
+    return c.p;
+  }
+
   private reconciling = false;
 
   /** Exit positions whose leader no longer holds the token (its sell may have been missed). */
@@ -451,19 +476,14 @@ export class Bot {
         for (const pos of [...book.tracker.positions.values()]) {
           if (!pos.leader || pos.holdSec() < 120) continue; // the chain can lag the stream
           const bal = await tokenBalance(this.cfg.rpcHttpUrl, pos.leader, pos.mint);
-          await new Promise((r) => setTimeout(r, 300));
+          await new Promise((r) => setTimeout(r, 1_000)); // stay under the public RPC's per-call limit
           if (bal !== 0n || !book.tracker.positions.has(pos.mint)) continue;
           book.leaderTokens.delete(`${pos.leader}:${pos.mint}`);
           if (book.p.kind === "copy" || book.p.exitWithLeader) {
             this.sell(book, pos, pos.tokens, `leader exited · balance check: ${pos.leader.slice(0, 4)}… holds none`);
           }
         }
-        for (const [mint, le] of [...book.leaderEntries]) {
-          if (Date.now() - le.at < 120_000) continue;
-          const bal = await tokenBalance(this.cfg.rpcHttpUrl, le.leader, mint);
-          await new Promise((r) => setTimeout(r, 300));
-          if (bal === 0n) book.leaderEntries.delete(mint); // leader is out: don't wait for its 2x
-        }
+        // Watchlist entries are dropped when a leader sell shows it holds nothing (see onLeaderTrade).
       }
     } finally {
       this.reconciling = false;
@@ -598,7 +618,7 @@ function main(): void {
   log.info(`paper trading strategies ${names.join(", ")} with ${cfg.strategies[0].paperStartBalanceSol.toFixed(2)} SOL each`);
   streamEvents(cfg.rpcWsUrl, (sig, ev) => bot.onEvent(sig, ev));
   setInterval(() => bot.housekeeping(), 5_000);
-  setInterval(() => void bot.reconcileLeaders(), 120_000);
+  setInterval(() => void bot.reconcileLeaders(), 300_000);
   setInterval(() => bot.stats(), 60_000);
   setInterval(() => bot.sampleEquity(), 60_000);
   bot.sampleEquity();

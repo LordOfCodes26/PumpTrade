@@ -3,7 +3,7 @@
 // continues with PumpSwap prices. Lines go to data/paths/YYYY-MM-DD.jsonl:
 //   {"k":"start","mint","t","m","sym","age","exact","ath","tr5","b5","s5","buyers","dev","why"}
 //   {"k":"p","mint","t","m"}                      price point (market cap, SOL)
-//   {"k":"lb"|"ls","mint","t","m","w","sol","share"}   leader buy / sell (share = part of its bag sold)
+//   {"k":"lb"|"ls","mint","t","m","w","sol","share"}   leader buy / sell (share = part of its bag sold, from its on-chain balance)
 //   {"k":"grad","mint","t"}                       curve completed (migration); later points are PumpSwap
 import { appendFile, mkdirSync } from "node:fs";
 import type { Market, MintState } from "./market";
@@ -25,7 +25,12 @@ export class PathRecorder {
   private leaderBags = new Map<string, bigint>(); // `${leader}:${mint}` -> tokens
   private buf: string[] = [];
 
-  constructor(private market: Market, private triggerMcap: number, private leaders: Set<string>) {
+  constructor(
+    private market: Market,
+    private triggerMcap: number,
+    private leaders: Set<string>,
+    private remaining?: (t: TradeEvent) => Promise<bigint | null>, // leader balance after a sell, from the chain
+  ) {
     mkdirSync("data/paths", { recursive: true });
     setInterval(() => this.flush(), 2_000).unref();
   }
@@ -78,7 +83,14 @@ export class PathRecorder {
         else this.leaderBags.delete(key);
       }
       if (tr) {
-        this.write({ k: t.isBuy ? "lb" : "ls", mint: s.mint, t: now, m: +s.mcap.toFixed(2), w: t.user, sol: +toSol(t.solAmount).toFixed(3), share: +share.toFixed(3) });
+        const line = { k: t.isBuy ? "lb" : "ls", mint: s.mint, t: now, m: +s.mcap.toFixed(2), w: t.user, sol: +toSol(t.solAmount).toFixed(3), share: +share.toFixed(3) };
+        if (!t.isBuy && this.remaining) {
+          // Our tally misses buys made before we watched; the chain knows the real remainder.
+          void this.remaining(t).then((rem) => {
+            if (rem !== null) line.share = +(Number(t.tokenAmount) / Number(t.tokenAmount + rem)).toFixed(3);
+            this.write(line);
+          });
+        } else this.write(line);
         tr.lastT = now;
         tr.lastM = s.mcap;
         return;
