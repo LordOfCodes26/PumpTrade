@@ -6,6 +6,7 @@ import { CommandListener, type Command } from "./commands";
 import { loadConfig, type Config, type StrategyParams } from "./config";
 import { PaperExecutor } from "./executor";
 import { Dashboard } from "./dashboard";
+import { historyFeatures, holderFeatures } from "./features";
 import { MentionStream, streamEvents, streamHealth } from "./listener";
 import { log } from "./log";
 import { Market, type MintState } from "./market";
@@ -127,6 +128,7 @@ export class Bot {
       for (const book of this.books) {
         if (book.p.kind === "revival") this.checkRevival(book, s, t);
         else if (book.p.kind === "callout") this.checkCallout(book, s, t);
+        else if (book.p.kind === "slowcook") this.checkSlowcook(book, s, t);
       }
     }
     for (const book of this.books) {
@@ -218,6 +220,29 @@ export class Bot {
     const ageText = `${age.exact ? "" : ">"}${Math.round(age.sec / 60)}m`;
     this.enter(book, this.symbolFor(s.mint), t,
       `revival · age ${ageText} · mcap ${s.mcap.toFixed(0)} SOL (high ${s.athMcap.toFixed(0)}) · 5m buy ${r.buySol.toFixed(1)}/sell ${r.sellSol.toFixed(1)} SOL`);
+  }
+
+  /** slowcook strategy: a token crossing the entry level that looks like the leader's picks. */
+  private checkSlowcook(book: Book, s: MintState, t: TradeEvent): void {
+    const p = book.p, r = p.slowcook!;
+    if (!(s.prevMcap < p.entryMcapSol && s.mcap >= p.entryMcapSol)) return;
+    if (book.entered.has(s.mint) || book.tracker.positions.has(s.mint)) return;
+    if (p.maxMcapSol && s.mcap > p.maxMcapSol) return; // one big buy jumped past the level
+    const age = this.market.ageSec(s);
+    if (age.sec < r.minAgeSec) return;
+    const h = historyFeatures(s, this.leaders); // same measurements the snapshot analysis used
+    const hold = holderFeatures(s, this.leaders);
+    const fromThirty = h.min_since_30; // NaN if we never saw it below 30 SOL
+    const why =
+      !(hold.top10_pct <= r.maxTop10Pct) ? `top-10 holders ${hold.top10_pct}%` :
+      !(h.max_buy_15m <= r.maxBuy15mSol) ? `big buy ${h.max_buy_15m} SOL` :
+      !(fromThirty >= r.minMinSince30) ? `climbed from 30 SOL in ${Number.isNaN(fromThirty) ? "?" : fromThirty.toFixed(1)} min` :
+      !(h.buy_sol_5m <= r.maxBuySol5m) ? `${h.buy_sol_5m} SOL bought in 5 min` : "";
+    book.entered.add(s.mint); // one decision per token per run
+    if (why) return void log.debug(`[${book.name}] skip ${this.symbolFor(s.mint)}: ${why}`);
+    const ageText = `${age.exact ? "" : ">"}${Math.round(age.sec / 60)}m`;
+    this.enter(book, this.symbolFor(s.mint), t,
+      `slowcook · age ${ageText} · ${fromThirty.toFixed(0)}m from 30 SOL · top10 ${hold.top10_pct}% · max buy ${h.max_buy_15m} · 5m buy ${h.buy_sol_5m} SOL · mcap ${s.mcap.toFixed(0)} SOL`);
   }
 
   /** callout strategy: a token the leader bought reached the entry multiple of its entry. */

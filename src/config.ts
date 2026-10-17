@@ -16,7 +16,11 @@ export interface StrategyParams {
   // filter = entry rules on new tokens; copy = mirror leader wallets;
   // revival = buy any older token when its market cap crosses entryMcapSol upward;
   // callout = after a leader buys, buy once the token reaches entryMultiple x the leader's entry
-  kind: "filter" | "copy" | "revival" | "callout";
+  // slowcook = our own version of the leader's selection, at the 45 SOL crossing, no leader needed
+  kind: "filter" | "copy" | "revival" | "callout" | "slowcook";
+  trailAfterX?: number; // trailing stop: once mcap reached entry x this...
+  trailPct?: number; // ...exit when it falls this % below its high
+  slowcook?: SlowcookRules;
   entryMultiple: number; // callout: buy at this multiple of the leader's entry market cap...
   maxEntryMultiple: number; // ...but not above this one (don't chase)
   exitWithLeader: boolean; // callout: sell everything when the leader has sold its whole bag
@@ -48,6 +52,15 @@ export interface StrategyParams {
   buySizeSol: number;
   maxOpenPositions: number;
   dailyLossLimitSol: number;
+}
+
+/** Entry rules learned from the leader's picks (see python/leader_filters.py). */
+export interface SlowcookRules {
+  minAgeSec: number; // token at least this old
+  maxTop10Pct: number; // top-10 holders own at most this % of supply
+  maxBuy15mSol: number; // no single buy above this in the last 15 min
+  minMinSince30: number; // took at least this many minutes to climb from 30 SOL
+  maxBuySol5m: number; // at most this much SOL bought in the last 5 min
 }
 
 export function loadConfig() {
@@ -170,13 +183,13 @@ export function loadConfig() {
   // most CALLOUT_MAX_LEADER_ENTRY_MCAP_SOL), wait for the token to reach 2x the leader's entry,
   // then buy and hold to migration. Stop if it falls back to the leader's entry, or when the
   // leader has sold its whole bag.
-  const callout: StrategyParams = {
-    name: "callout",
+  const makeCallout = (name: string, mult: number, maxMult: number): StrategyParams => ({
+    name,
     kind: "callout",
     copyWallets: leaders,
     copyMinBuySol: num("COPY_MIN_BUY_SOL", 0.2),
-    entryMultiple: num("CALLOUT_ENTRY_MULTIPLE", 2),
-    maxEntryMultiple: num("CALLOUT_MAX_ENTRY_MULTIPLE", 2.5),
+    entryMultiple: mult,
+    maxEntryMultiple: maxMult,
     exitWithLeader: num("CALLOUT_EXIT_WITH_LEADER", 1) !== 0,
     stopAtLeaderEntry: num("CALLOUT_STOP_AT_LEADER_ENTRY", 1) !== 0,
     holdThroughMigration: num("CALLOUT_HOLD_THROUGH_MIGRATION", 0) !== 0,
@@ -200,9 +213,51 @@ export function loadConfig() {
     ...shared,
     buySizeSol: num("CALLOUT_BUY_SIZE_SOL", shared.buySizeSol),
     maxOpenPositions: num("CALLOUT_MAX_OPEN_POSITIONS", 20),
+  });
+  const callout = makeCallout("callout", num("CALLOUT_ENTRY_MULTIPLE", 2), num("CALLOUT_MAX_ENTRY_MULTIPLE", 2.5));
+  const callout15 = makeCallout("callout15", num("CALLOUT15_ENTRY_MULTIPLE", 1.5), num("CALLOUT15_MAX_ENTRY_MULTIPLE", 1.9));
+
+  // "slowcook": buy at the 45 SOL crossing when a token looks like the leader's picks: older, slow
+  // climb from 30 SOL, spread-out holders, only small buys. Exits: 30 SOL stop, 30% trailing stop
+  // after a 2x, hold through migration.
+  const slowcook: StrategyParams = {
+    name: "slowcook",
+    kind: "slowcook",
+    copyWallets: new Set(),
+    ...noCallout,
+    holdThroughMigration: num("SLOWCOOK_HOLD_THROUGH_MIGRATION", 1) !== 0,
+    copyMinBuySol: 0,
+    entryMcapSol: num("SLOWCOOK_ENTRY_MCAP_SOL", 45),
+    minAgeSec: 0,
+    maxAgeSec: 0,
+    minBuys: 0,
+    minUniqueBuyers: 0,
+    minNetSolInflow: 0,
+    minMcapSol: 0,
+    maxMcapSol: num("SLOWCOOK_MAX_ENTRY_MCAP_SOL", 52),
+    maxCurveProgress: 1,
+    maxDevBuySol: Infinity,
+    rejectIfDevSold: false,
+    takeProfitPct: 0,
+    stopLossPct: 0,
+    maxHoldSec: num("SLOWCOOK_MAX_HOLD_SEC", 12 * 3600),
+    stopMcapSol: num("SLOWCOOK_STOP_MCAP_SOL", 30),
+    takeProfitMcapSol: 0,
+    trailAfterX: num("SLOWCOOK_TRAIL_AFTER_X", 2),
+    trailPct: num("SLOWCOOK_TRAIL_PCT", 30),
+    slowcook: {
+      minAgeSec: num("SLOWCOOK_MIN_AGE_SEC", 600),
+      maxTop10Pct: num("SLOWCOOK_MAX_TOP10_PCT", 20),
+      maxBuy15mSol: num("SLOWCOOK_MAX_BUY_15M_SOL", 2),
+      minMinSince30: num("SLOWCOOK_MIN_MINUTES_FROM_30", 2),
+      maxBuySol5m: num("SLOWCOOK_MAX_BUY_SOL_5M", 7),
+    },
+    ...shared,
+    buySizeSol: num("SLOWCOOK_BUY_SIZE_SOL", shared.buySizeSol),
+    maxOpenPositions: num("SLOWCOOK_MAX_OPEN_POSITIONS", 20),
   };
 
-  const all = { early, mcap, copy, revival, callout };
+  const all = { early, mcap, copy, revival, callout, callout15, slowcook };
   const names = str("STRATEGIES", "early,mcap").split(",").map((s) => s.trim()).filter(Boolean);
   for (const n of names) if (!(n in all)) throw new Error(`unknown strategy "${n}" in STRATEGIES (have: ${Object.keys(all).join(", ")})`);
 
@@ -226,7 +281,7 @@ export function loadConfig() {
   };
   if (cfg.mode !== "paper") throw new Error("Only MODE=paper is implemented so far.");
   if (!cfg.strategies.length) throw new Error("STRATEGIES is empty");
-  for (const n of ["copy", "callout"]) if (names.includes(n) && !leaders.size) throw new Error(`strategy ${n} needs COPY_WALLETS`);
+  for (const n of ["copy", "callout", "callout15"]) if (names.includes(n) && !leaders.size) throw new Error(`strategy ${n} needs COPY_WALLETS`);
   return cfg;
 }
 

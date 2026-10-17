@@ -8,6 +8,8 @@ export class Position {
   readonly openedAt = Date.now();
   stopMcap = 0; // per-position stop level in market cap (0 = none)
   leader = ""; // copy / callout: the wallet this position follows
+  readonly entryMcap: number;
+  highMcap: number; // highest market cap seen while held (for the trailing stop)
 
   constructor(
     readonly mint: string,
@@ -16,7 +18,10 @@ export class Position {
     public costSol: number, // cost basis of the tokens still held
     public state: TradeEvent, // latest curve state seen for this mint
     readonly reason: string,
-  ) {}
+  ) {
+    this.entryMcap = mcapSol(state.virtualSolReserves, state.virtualTokenReserves);
+    this.highMcap = this.entryMcap;
+  }
 
   holdSec(): number {
     return (Date.now() - this.openedAt) / 1000;
@@ -68,6 +73,11 @@ export class Tracker {
     if (this.p.takeProfitMcapSol && mcap >= this.p.takeProfitMcapSol) return `take profit ${p}`;
     if (this.p.stopMcapSol && mcap <= this.p.stopMcapSol) return `stop loss ${p}`;
     if (pos.stopMcap && mcap <= pos.stopMcap) return `stop loss ${p}`;
+    pos.highMcap = Math.max(pos.highMcap, mcap);
+    const { trailAfterX, trailPct } = this.p;
+    if (trailAfterX && trailPct && pos.highMcap >= pos.entryMcap * trailAfterX && mcap <= pos.highMcap * (1 - trailPct / 100)) {
+      return `trailing stop ${p}`;
+    }
     if (this.p.takeProfitPct && pct >= this.p.takeProfitPct) return `take profit ${p}`;
     if (this.p.stopLossPct && pct <= -this.p.stopLossPct) return `stop loss ${p}`;
     if (this.p.maxHoldSec && pos.holdSec() >= this.p.maxHoldSec) return `max hold ${p}`;

@@ -40,7 +40,7 @@ Ctrl+C closes open paper positions at the current price, so the trade log is com
 
 ## Strategies
 
-`STRATEGIES=early,mcap,copy,revival,callout` runs them side by side, each with its own paper balance, positions,
+`STRATEGIES=copy,callout,callout15,slowcook` (current) runs them side by side, each with its own paper balance, positions,
 risk limits and `data/trades_<name>.csv`:
 
 | | early | mcap |
@@ -67,6 +67,13 @@ wallet trades.
 60 SOL), wait until the token reaches 2x the leader's entry (max 2.5x), then hold to migration.
 It stops out if the market cap falls back to the leader's entry, and exits when the leader has
 sold its whole bag.
+
+**callout15** is the same as callout but buys at 1.5x the leader's entry (max 1.9x).
+
+**slowcook** needs no leader: at the 45 SOL crossing it buys tokens that look like the leader's
+picks (10+ min old, took 2+ min to climb from 30 SOL, top-10 holders <= 20%, no buy above 2 SOL
+in 15 min, <= 7 SOL bought in 5 min). Exits: 30 SOL stop, 30% trailing stop after a 2x, 12 h max
+hold, held through migration. early, mcap and revival lost money in testing and are off.
 
 ## Snapshots: why does the leader pick a token?
 
