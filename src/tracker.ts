@@ -10,6 +10,7 @@ export class Position {
   leader = ""; // copy / callout: the wallet this position follows
   readonly entryMcap: number;
   highMcap: number; // highest market cap seen while held (for the trailing stop)
+  closing = false; // a full sell is scheduled (paper fills wait like a real transaction)
 
   constructor(
     readonly mint: string,

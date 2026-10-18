@@ -24,6 +24,7 @@ from sklearn.metrics import roc_auc_score
 FEE, SLIP = 0.0125, 0.02
 STOP, TRAIL_AFTER, TRAIL_PCT, MAX_HOLD_MS = 30.0, 2.0, 0.30, 12 * 3600_000
 FILL = -1.0  # value for missing features (same in src/ml.ts)
+DELAY_MS, MAX_CHASE = 1500, 1.25  # like the bot: fills land 1.5 s after the signal; skip if price ran > 25%
 
 FEATURES = [
     "age_sec", "age_exact", "mcap", "unique_buyers_seen",
@@ -53,24 +54,38 @@ def load_paths():
     return segs
 
 
-def simulate(entry_t, entry_m, evs):
-    """Return of a slowcook-style trade bought at the crossing, or None if no path after it."""
-    after = sorted((e for e in evs if e[0] > entry_t), key=lambda e: e[0])
+def price_at(evs, t, default):
+    """Last recorded price at or before time t."""
+    p = default
+    for e in evs:
+        if e[0] > t:
+            break
+        p = e[1]
+    return p
+
+
+def simulate(entry_t, signal_m, evs):
+    """Return of a slowcook-style trade signalled at the crossing, with real-world latency: the buy
+    fills DELAY_MS later at the price then (no trade -> 0.0 if it ran more than MAX_CHASE), and each
+    exit fills DELAY_MS after its trigger. None if there is no path after the signal."""
+    evs = sorted(evs, key=lambda e: e[0])
+    if not any(e[0] > entry_t for e in evs):
+        return None
+    fill_t = entry_t + DELAY_MS
+    entry_m = price_at(evs, fill_t, signal_m)
+    if entry_m > signal_m * MAX_CHASE:
+        return 0.0  # a real buy would have been cancelled
+    after = [e for e in evs if e[0] > fill_t]
     if not after:
         return None
     high = entry_m
-    exit_m = after[-1][1]
+    exit_t = None
     for t, m, k in after:
         high = max(high, m)
-        if m <= STOP:
-            exit_m = m
+        if m <= STOP or (high >= entry_m * TRAIL_AFTER and m <= high * (1 - TRAIL_PCT)) or t - fill_t > MAX_HOLD_MS:
+            exit_t = t
             break
-        if high >= entry_m * TRAIL_AFTER and m <= high * (1 - TRAIL_PCT):
-            exit_m = m
-            break
-        if t - entry_t > MAX_HOLD_MS:
-            exit_m = m
-            break
+    exit_m = price_at(evs, exit_t + DELAY_MS, after[-1][1]) if exit_t is not None else after[-1][1]
     return (exit_m / entry_m) * ((1 - FEE) * (1 - SLIP)) ** 2 - 1
 
 

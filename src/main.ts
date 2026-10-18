@@ -35,6 +35,12 @@ class Book {
   readonly entered = new Set<string>();
   /** callout strategy: leader entries waiting for the 2x */
   readonly leaderEntries = new Map<string, { mcap: number; at: number; who: string; leader: string }>();
+  /** buys waiting for their delayed fill */
+  readonly pending = new Set<string>();
+
+  holds(mint: string): boolean {
+    return this.tracker.positions.has(mint) || this.pending.has(mint);
+  }
 
   constructor(readonly p: StrategyParams, slippageBps: number) {
     this.strategy = new Strategy(p);
@@ -152,7 +158,7 @@ export class Bot {
     if (!w) return;
     w.onTrade(sig, t);
     for (const book of this.books) {
-      if (book.p.kind !== "filter" || book.tracker.positions.has(t.mint)) continue;
+      if (book.p.kind !== "filter" || book.holds(t.mint)) continue;
       const { enter, reason } = book.strategy.evaluate(w);
       if (!reason) continue;
       w.decidedBy.add(book.name);
@@ -286,10 +292,12 @@ export class Bot {
     if (x < book.p.entryMultiple || x > book.p.maxEntryMultiple) return; // not there yet, or jumped past (may come back)
     book.entered.add(s.mint);
     const ageMin = Math.round((Date.now() - le.at) / 60_000);
-    const pos = this.enter(book, this.symbolFor(s.mint), t,
-      `callout · ${le.who} entry ${le.mcap.toFixed(0)} → ${s.mcap.toFixed(0)} SOL (${x.toFixed(1)}x) after ${ageMin}m · mcap ${s.mcap.toFixed(0)} SOL`);
-    if (pos) pos.leader = le.leader;
-    if (pos && book.p.stopAtLeaderEntry) pos.stopMcap = le.mcap;
+    this.enter(book, this.symbolFor(s.mint), t,
+      `callout · ${le.who} entry ${le.mcap.toFixed(0)} → ${s.mcap.toFixed(0)} SOL (${x.toFixed(1)}x) after ${ageMin}m · mcap ${s.mcap.toFixed(0)} SOL`,
+      (pos) => {
+        pos.leader = le.leader;
+        if (book.p.stopAtLeaderEntry) pos.stopMcap = le.mcap;
+      });
   }
 
   /** copy / callout strategies: a leader wallet traded on a bonding curve. */
@@ -324,13 +332,12 @@ export class Bot {
     }
     if (t.isBuy) {
       book.leaderTokens.set(key, held + t.tokenAmount);
-      if (book.tracker.positions.has(t.mint)) return; // already following this token; don't add
+      if (book.holds(t.mint)) return; // already following this token; don't add
       if (amm && !book.p.copyAmmBuys) return; // migrated token: only its sells matter to us
       if (!t.solQuoted || t.mayhem) return;
       if (sol < book.p.copyMinBuySol) return void log.debug(`[${book.name}] skip ${who} buy of ${sol.toFixed(3)} SOL: too small`);
       if (book.p.maxMcapSol && mcap > book.p.maxMcapSol) return void log.debug(`[${book.name}] skip ${symbol}: mcap ${mcap.toFixed(0)} SOL`);
-      const pos = this.enter(book, symbol, t, `copy ${who} buy ${sol.toFixed(2)} SOL · mcap ${mcap.toFixed(0)} SOL`);
-      if (pos) pos.leader = t.user;
+      this.enter(book, symbol, t, `copy ${who} buy ${sol.toFixed(2)} SOL · mcap ${mcap.toFixed(0)} SOL`, (pos) => (pos.leader = t.user));
       return;
     }
     // Leader sold: sell the same share of our position.
@@ -349,24 +356,42 @@ export class Bot {
     });
   }
 
-  private enter(book: Book, symbol: string, t: TradeEvent, reason: string): Position | undefined {
+  /**
+   * Buy for a strategy. Like a real transaction, the paper fill happens entryDelayMs after the
+   * signal at the price then; it is cancelled if the price ran away by more than entryMaxChasePct.
+   */
+  private enter(book: Book, symbol: string, t: TradeEvent, reason: string, onFilled?: (pos: Position) => void): void {
     const tag = `[${book.name}]`;
     if (this.paused) return void log.info(`${tag} signal on ${symbol} but paused`);
-    const { ok, why } = book.risk.canOpen(book.tracker.positions.size, book.executor.balanceSol);
+    const { ok, why } = book.risk.canOpen(book.tracker.positions.size + book.pending.size, book.executor.balanceSol);
     if (!ok) return void log.info(`${tag} signal on ${symbol} but blocked: ${why}`);
-
-    const size = book.p.buySizeSol;
-    const tokens = book.executor.buy(t, size);
-    const pos = new Position(t.mint, symbol, tokens, size, t, reason);
-    book.tracker.positions.set(t.mint, pos);
-    log.info(
-      `${tag} BUY  ${symbol.padEnd(10)} ${size.toFixed(3)} SOL @ ` +
-        `${priceSol(t.virtualSolReserves, t.virtualTokenReserves).toExponential(3)}  fee=${t.feeBps}bps  (${reason})  ${t.mint}`,
-    );
-    if (this.cfg.telegramTrades) this.notifier.send(msg.buy(book.name, symbol, t.mint, size, reason));
-    this.pushFeed({ type: "buy", strategy: book.name, symbol, mint: t.mint, sol: size, reason });
-    return pos;
+    if (book.holds(t.mint)) return;
+    const signalMcap = mcapSol(t.virtualSolReserves, t.virtualTokenReserves);
+    book.pending.add(t.mint);
+    const fill = () => {
+      book.pending.delete(t.mint);
+      const state = this.market.get(t.mint)?.last ?? t; // latest trade, curve or PumpSwap
+      const nowMcap = mcapSol(state.virtualSolReserves, state.virtualTokenReserves);
+      if (nowMcap > signalMcap * (1 + this.cfg.entryMaxChasePct / 100)) {
+        return void log.info(`${tag} cancel ${symbol}: price ran from ${signalMcap.toFixed(0)} to ${nowMcap.toFixed(0)} SOL before our buy would land`);
+      }
+      const size = book.p.buySizeSol;
+      if (book.executor.balanceSol < size) return;
+      const tokens = book.executor.buy(state, size);
+      const pos = new Position(t.mint, symbol, tokens, size, state, reason);
+      book.tracker.positions.set(t.mint, pos);
+      log.info(
+        `${tag} BUY  ${symbol.padEnd(10)} ${size.toFixed(3)} SOL @ ` +
+          `${priceSol(state.virtualSolReserves, state.virtualTokenReserves).toExponential(3)} (signal ${signalMcap.toFixed(0)} → fill ${nowMcap.toFixed(0)} SOL)  fee=${state.feeBps}bps  (${reason})  ${t.mint}`,
+      );
+      if (this.cfg.telegramTrades) this.notifier.send(msg.buy(book.name, symbol, t.mint, size, reason));
+      this.pushFeed({ type: "buy", strategy: book.name, symbol, mint: t.mint, sol: size, reason });
+      onFilled?.(pos);
+    };
+    if (this.cfg.entryDelayMs > 0) setTimeout(fill, this.cfg.entryDelayMs);
+    else fill();
   }
+
 
   private onComplete(ev: CompleteEvent): void {
     this.watching.delete(ev.mint);
@@ -385,17 +410,35 @@ export class Bot {
   }
 
   private checkExit(book: Book, pos: Position, graduated = false, forceReason?: string): void {
+    if (pos.closing && !forceReason) return;
     const value = book.executor.quoteSell(pos.state, pos.tokens);
     const reason = forceReason ?? book.tracker.exitReason(pos, value, graduated);
-    if (reason) this.sell(book, pos, pos.tokens, reason);
+    if (reason) this.sell(book, pos, pos.tokens, reason, forceReason === "shutdown");
   }
 
   /** Sell `tokens` of a position (all of it closes the position) at its latest curve state. */
-  private sell(book: Book, pos: Position, tokens: bigint, reason: string): void {
+  /** Sell; like a real transaction the paper fill happens exitDelayMs later, at the price then. */
+  private sell(book: Book, pos: Position, tokens: bigint, reason: string, immediate = false): void {
+    if (tokens <= 0n) return;
+    const full = tokens >= pos.tokens;
+    if (full) {
+      if (pos.closing && !immediate) return;
+      pos.closing = true;
+    }
+    if (immediate || this.cfg.exitDelayMs <= 0) return this.sellNow(book, pos, full ? pos.tokens : tokens, reason);
+    setTimeout(() => this.sellNow(book, pos, full ? pos.tokens : tokens, reason), this.cfg.exitDelayMs);
+  }
+
+  private sellNow(book: Book, pos: Position, tokens: bigint, reason: string): void {
+    if (!book.tracker.positions.has(pos.mint)) return; // already closed
+    if (pos.closing) tokens = pos.tokens; // a full exit takes whatever is left
+    tokens = tokens > pos.tokens ? pos.tokens : tokens;
     if (tokens <= 0n) return;
     const full = tokens >= pos.tokens;
     const cost = full ? pos.costSol : pos.costSol * (Number(tokens) / Number(pos.tokens));
     const proceeds = book.executor.sell(pos.state, full ? pos.tokens : tokens);
+    // the trigger's "+47%" was the price at the signal; label the exit with what the fill got
+    reason = reason.replace(/([+-]\d+%)$/, () => `${proceeds >= cost ? "+" : ""}${((proceeds / cost - 1) * 100).toFixed(0)}%`);
     const pnl = full ? book.tracker.close(pos, proceeds, reason) : book.tracker.closePart(pos, tokens, proceeds, reason);
     book.risk.recordPnl(pnl);
     if (this.cfg.telegramTrades) {

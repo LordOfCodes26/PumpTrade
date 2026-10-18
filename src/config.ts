@@ -286,6 +286,11 @@ export function loadConfig() {
     mode: str("MODE", "paper").toLowerCase(),
     strategies: names.map((n) => all[n as keyof typeof all]),
     paperSlippageBps: num("PAPER_SLIPPAGE_BPS", 200),
+    // A real transaction lands ~1-2 s after the signal. Paper fills wait this long and use the
+    // price at that moment; a buy is cancelled if the price ran more than ENTRY_MAX_CHASE_PCT.
+    entryDelayMs: num("ENTRY_DELAY_MS", 1500),
+    exitDelayMs: num("EXIT_DELAY_MS", 1500),
+    entryMaxChasePct: num("ENTRY_MAX_CHASE_PCT", 25),
     snapshotMcapSol: num("SNAPSHOT_MCAP_SOL", 45), // 0 disables data/snapshots.csv
     snapshotHorizonMin: num("SNAPSHOT_HORIZON_MIN", 360),
     dashboardPort: num("DASHBOARD_PORT", 8080), // 0 disables the monitoring page
