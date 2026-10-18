@@ -1,7 +1,7 @@
 // Measurements of a token at the moment it crosses the snapshot level, used to work out how the
 // leader chooses tokens. Trade-history features exclude the leader wallets' own trades, so a
 // pick is described as it looked *before* the leader bought.
-import type { MintState } from "./market";
+import type { Market, MintState } from "./market";
 
 const TOTAL_SUPPLY = 1_000_000_000; // pump.fun tokens, whole tokens
 
@@ -70,4 +70,25 @@ export async function metadataFeatures(uri: string): Promise<Record<string, numb
     has_telegram: has("telegram"),
     desc_len: typeof j.description === "string" ? j.description.length : 0,
   };
+}
+
+/**
+ * All numeric measurements at a crossing, named like the data/snapshots.csv columns. Used by the
+ * snapshot recorder and by the ml strategy, so the live model sees exactly what it was trained on.
+ */
+export function crossingFeatures(s: MintState, market: Market, exclude: Set<string>): Record<string, number> {
+  const age = market.ageSec(s);
+  const hist = historyFeatures(s, exclude);
+  const f: Record<string, number> = {
+    age_sec: Math.round(age.sec),
+    age_exact: age.exact ? 1 : 0,
+    mcap: Math.round(s.mcap * 10) / 10,
+    unique_buyers_seen: s.buyers.size,
+    trades_5m_x: hist.trades_5m,
+    buy_sol_5m_x: hist.buy_sol_5m,
+    sell_sol_5m_x: hist.sell_sol_5m,
+    ...holderFeatures(s, exclude),
+  };
+  for (const [k, v] of Object.entries(hist)) if (!/_5m$/.test(k) || k === "traders_5m") f[k] = v;
+  return f;
 }

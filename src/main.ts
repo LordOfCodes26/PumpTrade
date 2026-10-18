@@ -6,7 +6,9 @@ import { CommandListener, type Command } from "./commands";
 import { loadConfig, type Config, type StrategyParams } from "./config";
 import { PaperExecutor } from "./executor";
 import { Dashboard } from "./dashboard";
-import { historyFeatures, holderFeatures } from "./features";
+import { crossingFeatures, historyFeatures, holderFeatures } from "./features";
+import { TokenModel } from "./ml";
+import { NarrativeScorer } from "./ai";
 import { MentionStream, streamEvents, streamHealth } from "./listener";
 import { log } from "./log";
 import { Market, type MintState } from "./market";
@@ -73,6 +75,8 @@ export class Bot {
   readonly market = new Market();
   private readonly snapshots: SnapshotRecorder | null;
   private readonly leaders: Set<string>;
+  readonly model = TokenModel.load();
+  private readonly ai: NarrativeScorer | null;
   private readonly paths: PathRecorder | null;
   private readonly mentions: MentionStream;
   private poolMint = new Map<string, { mint: string; quoteMint: string }>(); // PumpSwap pool -> token
@@ -96,9 +100,10 @@ export class Bot {
     this.leaders = new Set(cfg.strategies.flatMap((p) => [...p.copyWallets]));
     const rev = cfg.strategies.find((p) => p.kind === "revival");
     this.snapshots = cfg.snapshotMcapSol
-      ? new SnapshotRecorder(this.market, cfg.snapshotMcapSol, rev?.takeProfitMcapSol || 300, rev?.stopMcapSol || 30, cfg.snapshotHorizonMin, this.leaders)
+      ? new SnapshotRecorder(this.market, cfg.snapshotMcapSol, rev?.takeProfitMcapSol || 300, rev?.stopMcapSol || 30, cfg.snapshotHorizonMin, this.leaders, this.model ? (f) => this.model!.score(f) : undefined)
       : null;
     this.paths = cfg.pathsMcapSol ? new PathRecorder(this.market, cfg.pathsMcapSol, this.leaders, (t) => this.leaderRemaining(t)) : null;
+    this.ai = cfg.aiEnabled ? new NarrativeScorer(cfg.rpcHttpUrl, cfg.aiModel, cfg.aiMaxPerHour) : null;
     this.mentions = new MentionStream(cfg.rpcWsUrl, (sig, logs, key) => this.onMentionLogs(sig, logs, key));
     for (const w of this.leaders) this.mentions.add(w); // the leaders' PumpSwap trades
   }
@@ -123,12 +128,14 @@ export class Bot {
       const s = this.market.onTrade(t);
       if (t.isBuy && this.leaders.has(t.user)) this.snapshots?.onLeaderBuy(t.mint); // before onTrade: it may be the crossing
       if (this.leaders.has(t.user)) this.pushLeader(t, "curve");
+      if (this.ai) this.maybeRateNarrative(s, t);
       this.snapshots?.onTrade(s);
       this.paths?.onTrade(s, t);
       for (const book of this.books) {
         if (book.p.kind === "revival") this.checkRevival(book, s, t);
         else if (book.p.kind === "callout") this.checkCallout(book, s, t);
         else if (book.p.kind === "slowcook") this.checkSlowcook(book, s, t);
+        else if (book.p.kind === "ml") this.checkMl(book, s, t);
       }
     }
     for (const book of this.books) {
@@ -222,6 +229,17 @@ export class Bot {
       `revival · age ${ageText} · mcap ${s.mcap.toFixed(0)} SOL (high ${s.athMcap.toFixed(0)}) · 5m buy ${r.buySol.toFixed(1)}/sell ${r.sellSol.toFixed(1)} SOL`);
   }
 
+  /** Ask the narrative AI about leader buys and about crossings the model likes (record-only). */
+  private maybeRateNarrative(s: MintState, t: TradeEvent): void {
+    const known = s.create ? { name: s.create.name, symbol: s.create.symbol, uri: s.create.uri } : undefined;
+    const crossed = s.prevMcap < 45 && s.mcap >= 45;
+    const leaderBuy = t.isBuy && this.leaders.has(t.user);
+    if (!crossed && !leaderBuy) return;
+    const ml = this.model ? this.model.score(crossingFeatures(s, this.market, this.leaders)) : null;
+    if (leaderBuy) this.ai!.request(s.mint, "leader_buy", ml, known);
+    else if (ml !== null && ml >= this.cfg.aiMinMlScore) this.ai!.request(s.mint, "crossing", ml, known);
+  }
+
   /** slowcook strategy: a token crossing the entry level that looks like the leader's picks. */
   private checkSlowcook(book: Book, s: MintState, t: TradeEvent): void {
     const p = book.p, r = p.slowcook!;
@@ -243,6 +261,21 @@ export class Bot {
     const ageText = `${age.exact ? "" : ">"}${Math.round(age.sec / 60)}m`;
     this.enter(book, this.symbolFor(s.mint), t,
       `slowcook · age ${ageText} · ${fromThirty.toFixed(0)}m from 30 SOL · top10 ${hold.top10_pct}% · max buy ${h.max_buy_15m} · 5m buy ${h.buy_sol_5m} SOL · mcap ${s.mcap.toFixed(0)} SOL`);
+  }
+
+  /** ml strategy: score the token at the crossing with the trained model. */
+  private checkMl(book: Book, s: MintState, t: TradeEvent): void {
+    const p = book.p;
+    if (!this.model || !(s.prevMcap < p.entryMcapSol && s.mcap >= p.entryMcapSol)) return;
+    if (book.entered.has(s.mint) || book.tracker.positions.has(s.mint)) return;
+    if (p.maxMcapSol && s.mcap > p.maxMcapSol) return; // one big buy jumped past the level
+    book.entered.add(s.mint); // one decision per token per run
+    const score = this.model.score(crossingFeatures(s, this.market, this.leaders));
+    const thr = p.mlThreshold || this.model.threshold;
+    if (score < thr) return void log.debug(`[${book.name}] skip ${this.symbolFor(s.mint)}: score ${score.toFixed(3)} < ${thr.toFixed(3)}`);
+    const age = this.market.ageSec(s);
+    this.enter(book, this.symbolFor(s.mint), t,
+      `ml score ${score.toFixed(3)} (>= ${thr.toFixed(3)}) · age ${age.exact ? "" : ">"}${Math.round(age.sec / 60)}m · mcap ${s.mcap.toFixed(0)} SOL`);
   }
 
   /** callout strategy: a token the leader bought reached the entry multiple of its entry. */

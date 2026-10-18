@@ -2,7 +2,7 @@
 // tends to buy): what it looked like at the crossing, whether a leader bought it, and what
 // happened over the next horizonMin minutes. Rows go to data/snapshots.csv once that time is over.
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { historyFeatures, holderFeatures, metadataFeatures } from "./features";
+import { crossingFeatures, metadataFeatures } from "./features";
 import { log } from "./log";
 import type { Market, MintState } from "./market";
 
@@ -21,6 +21,7 @@ const COLUMNS = [
   "total_buy_sol", "total_sell_sol", "total_trades",
   // holders from traded balances; socials looked up for tokens >= ENRICH_MIN_AGE_SEC old or bought by a leader
   "holders", "top1_pct", "top10_pct", "holders_over_1pct", "dev_hold_pct", "has_twitter", "has_website", "has_telegram", "desc_len",
+  "ml_score", // model score at the crossing (src/ml.ts), when a model is loaded
 ];
 const ENRICH_MIN_AGE_SEC = 240;
 
@@ -47,6 +48,7 @@ export class SnapshotRecorder {
     private downMcap: number,
     private horizonMin = 360, // slowcooks: the leader's picks rarely resolve within an hour
     private leaders: Set<string> = new Set(),
+    private scorer?: (f: Record<string, number>) => number,
   ) {
     this.horizonMs = horizonMin * 60_000;
     mkdirSync("data", { recursive: true });
@@ -78,8 +80,7 @@ export class SnapshotRecorder {
     const age = this.market.ageSec(s);
     const recent = this.market.recent(s);
     const leaderAt = this.lastLeaderBuy.get(s.mint);
-    const hist = historyFeatures(s, this.leaders);
-    const holders = holderFeatures(s, this.leaders);
+    const feats = crossingFeatures(s, this.market, this.leaders);
     const fresh = {
       at: now,
       maxMcap: s.mcap,
@@ -100,9 +101,9 @@ export class SnapshotRecorder {
         sell_sol_5m: recent.sellSol.toFixed(2),
         unique_buyers_seen: s.buyers.size,
         dev_sold: s.create ? (s.devSold ? 1 : 0) : "",
-        trades_5m_x: hist.trades_5m, buy_sol_5m_x: hist.buy_sol_5m, sell_sol_5m_x: hist.sell_sol_5m,
-        ...holders,
-        ...Object.fromEntries(Object.entries(hist).filter(([k]) => !/_5m$/.test(k) || k === "traders_5m").map(([k, v]) => [k, Number.isNaN(v) ? "" : v])),
+        ...Object.fromEntries(Object.entries(feats).filter(([k]) => !["age_sec", "age_exact", "mcap", "unique_buyers_seen"].includes(k))
+          .map(([k, v]) => [k, Number.isFinite(v) ? v : ""])),
+        ml_score: this.scorer ? this.scorer(feats).toFixed(4) : "",
       } as Record<string, string | number>,
       enriched: false,
     };

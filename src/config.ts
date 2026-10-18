@@ -17,7 +17,9 @@ export interface StrategyParams {
   // revival = buy any older token when its market cap crosses entryMcapSol upward;
   // callout = after a leader buys, buy once the token reaches entryMultiple x the leader's entry
   // slowcook = our own version of the leader's selection, at the 45 SOL crossing, no leader needed
-  kind: "filter" | "copy" | "revival" | "callout" | "slowcook";
+  // ml = buy at the 45 SOL crossing when the trained model's score is high enough
+  kind: "filter" | "copy" | "revival" | "callout" | "slowcook" | "ml";
+  mlThreshold?: number; // ml: minimum score (0 = use the threshold stored with the model)
   trailAfterX?: number; // trailing stop: once mcap reached entry x this...
   trailPct?: number; // ...exit when it falls this % below its high
   slowcook?: SlowcookRules;
@@ -257,7 +259,25 @@ export function loadConfig() {
     maxOpenPositions: num("SLOWCOOK_MAX_OPEN_POSITIONS", 20),
   };
 
-  const all = { early, mcap, copy, revival, callout, callout15, slowcook };
+  // "ml": the model from python/ml_train.py decides at the 45 SOL crossing; exits as slowcook.
+  const ml: StrategyParams = {
+    ...slowcook,
+    name: "ml",
+    kind: "ml",
+    slowcook: undefined,
+    mlThreshold: num("ML_THRESHOLD", 0),
+    entryMcapSol: num("ML_ENTRY_MCAP_SOL", 45),
+    maxMcapSol: num("ML_MAX_ENTRY_MCAP_SOL", 52),
+    stopMcapSol: num("ML_STOP_MCAP_SOL", 30),
+    trailAfterX: num("ML_TRAIL_AFTER_X", 2),
+    trailPct: num("ML_TRAIL_PCT", 30),
+    maxHoldSec: num("ML_MAX_HOLD_SEC", 12 * 3600),
+    holdThroughMigration: num("ML_HOLD_THROUGH_MIGRATION", 1) !== 0,
+    buySizeSol: num("ML_BUY_SIZE_SOL", shared.buySizeSol),
+    maxOpenPositions: num("ML_MAX_OPEN_POSITIONS", 30),
+  };
+
+  const all = { early, mcap, copy, revival, callout, callout15, slowcook, ml };
   const names = str("STRATEGIES", "early,mcap").split(",").map((s) => s.trim()).filter(Boolean);
   for (const n of names) if (!(n in all)) throw new Error(`unknown strategy "${n}" in STRATEGIES (have: ${Object.keys(all).join(", ")})`);
 
@@ -271,6 +291,11 @@ export function loadConfig() {
     dashboardPort: num("DASHBOARD_PORT", 8080), // 0 disables the monitoring page
     dashboardHost: str("DASHBOARD_HOST", "127.0.0.1"), // local only; use VS Code port forwarding / SSH tunnel
     pathsMcapSol: num("PATHS_MCAP_SOL", 45), // record price paths for backtesting (0 disables)
+    // Narrative AI (src/ai.ts): record-only Claude ratings of token narratives
+    aiEnabled: num("AI_NARRATIVE", process.env.ANTHROPIC_API_KEY ? 1 : 0) !== 0,
+    aiModel: str("AI_MODEL", "claude-opus-5-5"),
+    aiMaxPerHour: num("AI_MAX_PER_HOUR", 40),
+    aiMinMlScore: num("AI_MIN_ML_SCORE", 0.2), // also rate 45 SOL crossings the model scores at least this high
     rpcHttpUrl: str("RPC_HTTP_URL") || (process.env.RPC_WS_URL || "wss://api.mainnet-beta.solana.com").replace(/^ws/, "http"),
 
     telegramBotToken: (process.env.TELEGRAM_BOT_TOKEN || "").trim(),

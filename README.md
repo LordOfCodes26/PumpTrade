@@ -40,7 +40,7 @@ Ctrl+C closes open paper positions at the current price, so the trade log is com
 
 ## Strategies
 
-`STRATEGIES=copy,callout,callout15,slowcook` (current) runs them side by side, each with its own paper balance, positions,
+`STRATEGIES=copy,callout,callout15,slowcook,ml` (current) runs them side by side, each with its own paper balance, positions,
 risk limits and `data/trades_<name>.csv`:
 
 | | early | mcap |
@@ -144,3 +144,17 @@ The bot serves a live, read-only monitoring page on `http://127.0.0.1:8080` (`DA
 strategy equity and charts, open positions with live PnL, a trade feed, the leader's trades, the
 callout watchlist and data counters. It listens on localhost only; open it via VS Code port
 forwarding (Ports panel) or `ssh -L 8080:127.0.0.1:8080 <server>`.
+
+## AI
+
+**ML model.** `python/.venv/bin/python python/ml_train.py` joins the snapshots with the recorded price
+paths, labels each 45 SOL crossing by whether a slowcook-style trade would have made money, trains a
+small gradient-boosted tree model on the older data and reports results on the newest data (win rate,
+median, profit factor, PnL without the best trades). It writes `data/model.json`, which the bot loads at
+start (`src/ml.ts`): every snapshot gets an `ml_score`, and the **ml** strategy buys crossings scoring in
+the top 10% (`ML_THRESHOLD` overrides). Retrain as data grows, then restart the bot.
+
+**Narrative AI.** With `ANTHROPIC_API_KEY` in `.env`, Claude (`AI_MODEL`, default `claude-opus-5-5`)
+rates the name, description and links of every token a leader buys and of crossings with
+`ml_score >= AI_MIN_ML_SCORE`, at most `AI_MAX_PER_HOUR` calls. Record-only: ratings go to
+`data/ai_scores.csv` for comparison with outcomes; no trade uses them yet.
