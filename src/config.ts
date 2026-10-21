@@ -296,6 +296,7 @@ export function loadConfig() {
     dashboardPort: num("DASHBOARD_PORT", 8080), // 0 disables the monitoring page
     dashboardHost: str("DASHBOARD_HOST", "127.0.0.1"), // local only; use VS Code port forwarding / SSH tunnel
     pathsMcapSol: num("PATHS_MCAP_SOL", 45), // record price paths for backtesting (0 disables)
+    recordRawTrades: num("RECORD_RAW_TRADES", 1) !== 0, // every trade -> data/trades_raw/ (wallet statistics)
     // Narrative AI (src/ai.ts): record-only Claude ratings of token narratives
     aiEnabled: num("AI_NARRATIVE", process.env.ANTHROPIC_API_KEY ? 1 : 0) !== 0,
     aiModel: str("AI_MODEL", "claude-opus-5-5"),

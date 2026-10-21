@@ -13,6 +13,7 @@ import { MentionStream, streamEvents, streamHealth } from "./listener";
 import { log } from "./log";
 import { Market, type MintState } from "./market";
 import { PathRecorder } from "./paths";
+import { RawTradeRecorder } from "./rawtrades";
 import { msg, Notifier, type BookView } from "./notify";
 import { ammEventsFromLogs, fetchPoolMints, isPoolCreated, poolForMint, toTradeEvent, type AmmTrade } from "./pump/amm";
 import { curveProgress, mcapSol, priceSol, toSol } from "./pump/curve";
@@ -84,6 +85,7 @@ export class Bot {
   readonly model = TokenModel.load();
   private readonly ai: NarrativeScorer | null;
   private readonly paths: PathRecorder | null;
+  private readonly raw: RawTradeRecorder | null;
   private readonly mentions: MentionStream;
   private poolMint = new Map<string, { mint: string; quoteMint: string }>(); // PumpSwap pool -> token
   private ammTrades = 0;
@@ -108,6 +110,7 @@ export class Bot {
     this.snapshots = cfg.snapshotMcapSol
       ? new SnapshotRecorder(this.market, cfg.snapshotMcapSol, rev?.takeProfitMcapSol || 300, rev?.stopMcapSol || 30, cfg.snapshotHorizonMin, this.leaders, this.model ? (f) => this.model!.score(f) : undefined)
       : null;
+    this.raw = cfg.recordRawTrades ? new RawTradeRecorder() : null;
     this.paths = cfg.pathsMcapSol ? new PathRecorder(this.market, cfg.pathsMcapSol, this.leaders, (t) => this.leaderRemaining(t)) : null;
     this.ai = cfg.aiEnabled ? new NarrativeScorer(cfg.rpcHttpUrl, cfg.aiModel, cfg.aiMaxPerHour) : null;
     this.mentions = new MentionStream(cfg.rpcWsUrl, (sig, logs, key) => this.onMentionLogs(sig, logs, key));
@@ -131,6 +134,7 @@ export class Bot {
 
   private onTrade(sig: string, t: TradeEvent): void {
     if (t.solQuoted && !t.mayhem) {
+      this.raw?.onTrade(t, "c");
       const s = this.market.onTrade(t);
       if (t.isBuy && this.leaders.has(t.user)) this.snapshots?.onLeaderBuy(t.mint); // before onTrade: it may be the crossing
       if (this.leaders.has(t.user)) this.pushLeader(t, "curve");
@@ -204,6 +208,7 @@ export class Bot {
   private onAmmTrade(t: TradeEvent): void {
     if (!t.solQuoted || t.mayhem) return;
     this.ammTrades++;
+    this.raw?.onTrade(t, "a");
     const s = this.market.onTrade(t);
     this.paths?.onTrade(s, t);
     for (const book of this.books) {
@@ -660,6 +665,7 @@ export class Bot {
     }
     this.snapshots?.flush(true);
     this.paths?.flush();
+    this.raw?.flush();
     this.notifier.send(msg.stopped(this.books.map((b) => b.view())));
     await this.notifier.drain();
   }
