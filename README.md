@@ -129,6 +129,13 @@ per 2% move and every leader buy / sell. `npm run backtest` replays them through
 `src/backtest.ts` (copy, callout and own-selection variants with different stops, trailing
 stops, partial sells and time stops) and ranks them; `--detail <preset>` lists the trades.
 
+`python/.venv/bin/python python/smartmoney.py` uses the raw trade log (`data/trades_raw/`): it scores
+every wallet as of each moment (closed positions, realized PnL, win rate, quick flips), shows whether
+buys and dumps by good wallets predict the price, and replays "k good wallets buy within 5 min"
+entries through stop/trail exits and sell-side exits (mirror the trigger wallets' sells, exit on the
+first trigger dump or any good wallet's sell, exit on net selling pressure). Needs ~3 days of raw
+trades; the first 6 h (`SM_WARMUP_H`) only build history.
+
 ## PumpSwap (after migration)
 
 Migrated tokens trade on PumpSwap. A second, low-traffic WebSocket subscribes only to the leader
