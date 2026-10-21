@@ -10,7 +10,7 @@ PIDFILE=data/bot.pid
 LOG=data/bot.log
 SERVICE=pumpbot
 
-have_service() { systemctl list-unit-files "$SERVICE.service" 2>/dev/null | grep -q "^$SERVICE.service"; }
+have_service() { [[ -f /etc/systemd/system/$SERVICE.service ]]; }
 running() {
   if have_service; then systemctl is-active --quiet "$SERVICE"; else [[ -f $PIDFILE ]] && kill -0 "$(cat $PIDFILE)" 2>/dev/null; fi
 }
