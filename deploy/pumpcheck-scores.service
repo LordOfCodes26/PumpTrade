@@ -1,0 +1,12 @@
+# Recompute data/smart_wallets.json from the raw trade log (python/wallet_scores.py); the checker
+# reloads it. Started daily by pumpcheck-scores.timer.
+[Unit]
+Description=PumpBot smart-wallet scores
+
+[Service]
+Type=oneshot
+WorkingDirectory=/root/PumpBot
+Nice=15
+ExecStart=/root/PumpBot/python/.venv/bin/python python/wallet_scores.py
+StandardOutput=append:/root/PumpBot/data/checker.log
+StandardError=append:/root/PumpBot/data/checker.log

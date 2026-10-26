@@ -136,6 +136,27 @@ entries through stop/trail exits and sell-side exits (mirror the trigger wallets
 first trigger dump or any good wallet's sell, exit on net selling pressure). Needs ~3 days of raw
 trades; the first 6 h (`SM_WARMUP_H`) only build history.
 
+## Token checker bot
+
+A separate public Telegram bot (`src/checker/`, `npm run checker`, `deploy/pumpcheck.service`) in
+English and Chinese. Users send a pump.fun token address or link and get a report: market cap,
+curve progress, launch bundle (wallets that bought in the first second and what they still hold),
+dev buys/sells, top holders, smart wallets holding or selling, 5-minute flows and selling pressure.
+🔔 Watch adds the token to the user's watchlist (max `CHECKER_MAX_WATCH`); the bot then messages
+them when net selling over 60 s reaches 2 SOL (0.5% of market cap for larger tokens, the exit rule
+the smart-money lab validated), a smart wallet sells half its bag, the dev sells, or the token
+migrates. Trade buttons come from `CHECKER_LINKS` (referral links go there).
+
+- Holders, dev and bundle data exist only for tokens whose launch the checker saw; transfers are
+  invisible. Migrated tokens are followed on PumpSwap only while watched (or for 30 min after a
+  check); otherwise the report fetches a fresh price and says flows are not tracked.
+- After a restart it rebuilds the last 24 h from `data/trades_raw/` and its launch log
+  (`data/checker/launches/`). Users and watchlists: `data/checker/users.json`.
+- Smart wallets: `python/wallet_scores.py` (daily, `deploy/pumpcheck-scores.timer`) writes
+  `data/smart_wallets.json` from the last 7 days of raw trades: >= 3 closed positions, >= 2 SOL
+  realized, >= 50% wins, <= 50% flipped within 60 s.
+- Owner command: `/stats`.
+
 ## PumpSwap (after migration)
 
 Migrated tokens trade on PumpSwap. A second, low-traffic WebSocket subscribes only to the leader

@@ -5,6 +5,7 @@
   "scripts": {
     "start": "tsx src/main.ts",
     "watch": "tsx src/main.ts --watch",
+    "checker": "tsx src/checker/main.ts",
     "analyze": "tsx src/analyze.ts",
     "leader": "tsx src/leader-report.ts",
     "gmgn": "tsx src/gmgn-check.ts",

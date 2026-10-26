@@ -41,8 +41,8 @@ PRESSURE_MS = 60_000
 
 
 # ---------------------------------------------------------------- data
-def load_trades():
-    files = sorted(glob.glob("data/trades_raw/*.csv*"))
+def load_trades(days=None):
+    files = sorted(glob.glob("data/trades_raw/*.csv*"))[-days:] if days else sorted(glob.glob("data/trades_raw/*.csv*"))
     if not files:
         sys.exit("no data/trades_raw/*.csv files: enable RECORD_RAW_TRADES and let the bot run")
     frames = [pd.read_csv(f, on_bad_lines="skip", dtype={"side": "category", "venue": "category"}) for f in files]
@@ -100,6 +100,7 @@ def score_wallets(df):
                 nflip[w] += (T[i] - p[4]) < FLIP_SEC * 1000
             del pos[key]
     df["s_pnl"], df["s_n"], df["s_wr"], df["s_flip"], df["share"] = o_pnl, o_n, o_wr, o_flip, o_share
+    return pnl, ncl, nwin, nflip  # final stats per wallet code
 
 
 class Mints:

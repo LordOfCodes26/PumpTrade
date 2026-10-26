@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily smart-wallet scores for the token checker
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
