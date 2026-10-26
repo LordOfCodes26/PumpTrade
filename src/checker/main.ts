@@ -13,6 +13,7 @@ import { mcapSol, toSol } from "../pump/curve";
 import type { TradeEvent } from "../pump/events";
 import { RawTradeRecorder } from "../rawtrades";
 import { CheckerBot } from "./bot";
+import { Enricher } from "./enrich";
 import { TokenBook } from "./tokens";
 
 const WSOL = "So11111111111111111111111111111111111111112";
@@ -29,6 +30,7 @@ async function main(): Promise<void> {
     .map(([label, url]) => ({ label: label.trim(), url: url.trim() }));
 
   const book = new TokenBook();
+  const enrich = new Enricher(httpUrl);
   book.loadSmart();
   setInterval(() => book.loadSmart(), 10 * 60_000).unref();
   await book.replay(Number(env("CHECKER_REPLAY_H", "24")));
@@ -96,11 +98,7 @@ async function main(): Promise<void> {
       }
       if (!bot.watched(mint)) followUntil.set(pool, Date.now() + FOLLOW_MS);
     },
-    freshMcap: async (mint) => {
-      const res = await fetch(`https://api.geckoterminal.com/api/v2/simple/networks/solana/token_price/${mint}`, { signal: AbortSignal.timeout(8_000) });
-      const usd = Number(((await res.json()) as any).data?.attributes?.token_prices?.[mint]);
-      return usd > 0 && solUsd > 0 ? (usd * 1e9) / solUsd : null;
-    },
+    enrich,
   });
   setInterval(() => {
     const now = Date.now();

@@ -3,6 +3,7 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { log } from "../log";
 import { tgCall } from "../notify";
+import { within, type Enricher } from "./enrich";
 import { report, t, tokenTitle, fmtChange, fmtPct, type Lang } from "./i18n";
 import { dumpThreshold, summarize, type TokenBook, type TradeNews } from "./tokens";
 
@@ -38,7 +39,7 @@ export interface CheckerOptions {
   onWatch: (mint: string, watched: boolean) => void; // first watcher added / last removed
   live: (mint: string) => boolean; // do we receive this migrated token's pool trades?
   follow: (mint: string) => void; // follow its pool for a while (a migrated token someone checked)
-  freshMcap: (mint: string) => Promise<number | null>; // current market cap in SOL from a price API
+  enrich: Enricher;
 }
 
 export class CheckerBot {
@@ -92,6 +93,13 @@ export class CheckerBot {
         description: lang === "en"
           ? "Send a pump.fun token address: I check launch bundles, dev, top holders, smart wallets and selling pressure, and alert you when a watched token is dumped. Not financial advice."
           : "发送 pump.fun 代币地址：检测开盘捆绑、开发者、前十持有人、聪明钱和抛压，并在你监控的代币被砸盘时提醒你。不构成投资建议。",
+        ...(lang === "zh" ? { language_code: "zh" } : {}),
+      }).catch(() => {});
+      // the "About" line on the bot's profile and in shared links
+      await tgCall(this.o.token, "setMyShortDescription", {
+        short_description: lang === "en"
+          ? "Check any pump.fun token for bundles, dev dumps and smart-money sells. Dump alerts. EN/中文"
+          : "检测任意 pump.fun 代币：开盘捆绑、开发者砸盘、聪明钱卖出，并提供砸盘提醒。中文/EN",
         ...(lang === "zh" ? { language_code: "zh" } : {}),
       }).catch(() => {});
     }
@@ -269,6 +277,7 @@ export class CheckerBot {
     u.checks++;
     this.checksToday++;
     this.dirty = true;
+    void tgCall(this.o.token, "sendChatAction", { chat_id: chat, action: "typing" }).catch(() => {});
     const html = await this.reportFor(u.lang, mint);
     if (!html) return this.send(chat, L.notFound);
     this.send(chat, html + this.via(isPrivate ? "fwd" : "grp"), this.keyboard(u.lang, mint, isPrivate, this.isWatching(u, mint)));
@@ -287,21 +296,39 @@ export class CheckerBot {
     this.dirty = true;
   }
 
+  /** Our trade data plus DexScreener, the chain and metadata (each given at most 6 s). */
   private async reportFor(lang: Lang, mint: string): Promise<string | null> {
     const tok = this.book.get(mint);
-    if (!tok) return null;
-    if (!tok.name && !tok.symbol) {
-      const meta = await this.o.names(mint).catch(() => null);
+    const e = this.o.enrich;
+    const l = tok?.launch;
+    const [dex, chain, socials, meta] = await Promise.all([
+      within(e.dex(mint), 6_000),
+      within(e.chain(mint), 6_000),
+      within(e.socials(mint, l?.uri ? l : undefined), 6_000),
+      tok && !tok.name && !tok.symbol ? within(this.o.names(mint), 6_000) : Promise.resolve(null),
+    ]);
+    if (!tok && !dex) return null;
+    if (tok) {
       if (meta) Object.assign(tok, { name: meta.name, symbol: meta.symbol });
+      this.book.confirmLaunch(tok, dex?.createdAt ?? null, chain?.creator ?? null);
     }
-    const live = !tok.migrated || this.o.live(mint);
-    let s = summarize(tok, this.book.smart, Date.now(), live);
-    if (!live) {
-      this.o.follow(mint);
-      const m = await this.o.freshMcap(mint).catch(() => null);
-      if (m) s = { ...s, mcap: m };
-    }
-    return report(lang, tok.name, tok.symbol, mint, s, this.o.solUsd());
+    const live = tok ? !tok.migrated || this.o.live(mint) : false;
+    if (tok && !live) this.o.follow(mint);
+    const s = tok ? summarize(tok, this.book.smart, Date.now(), live) : null;
+    const devWallet = s?.dev?.wallet ?? chain?.creator ?? null;
+    return report(lang, {
+      mint,
+      name: tok?.name || meta?.name || "",
+      symbol: tok?.symbol || meta?.symbol || "",
+      s,
+      launchEstimated: Boolean(tok?.launch?.inferred),
+      dex,
+      chain,
+      socials,
+      devHistory: devWallet ? this.book.devs.get(devWallet) ?? null : null,
+      solUsd: this.o.solUsd(),
+      now: Date.now(),
+    });
   }
 
   private isWatching(u: User, mint: string): boolean {

@@ -155,7 +155,15 @@ migrates. Trade buttons come from `CHECKER_LINKS` (referral links go there).
 - Smart wallets: `python/wallet_scores.py` (daily, `deploy/pumpcheck-scores.timer`) writes
   `data/smart_wallets.json` from the last 7 days of raw trades: >= 3 closed positions, >= 2 SOL
   realized, >= 50% wins, <= 50% flipped within 60 s.
-- Owner command: `/stats`.
+- Reports also use DexScreener (age, 6h/24h change, volume, transaction counts), the chain (the
+  creator from the bonding curve account and its current balance) and the token metadata (socials),
+  each cached and given at most 6 s (`src/checker/enrich.ts`). Tokens launched while no create
+  event was seen get an estimated launch from their first trade, confirmed against the real
+  creation time and creator; the dev makes the first buy in only ~40% of launches.
+- Dev history: `src/checker/creators.ts` reads each launch's creator from the chain (cached in
+  `data/checker/creators.jsonl`) and `wallet_scores.py` writes `data/devs.json` (launches,
+  migrations and best market cap per creator).
+- Owner commands: `/stats`, `/link <source>`.
 
 ## PumpSwap (after migration)
 
