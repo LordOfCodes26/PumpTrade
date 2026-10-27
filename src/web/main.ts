@@ -143,6 +143,10 @@ async function main(): Promise<void> {
   setInterval(() => engine.book.loadSmart(), 10 * 60_000).unref();
   await engine.book.replay(Number(env("WEB_REPLAY_H", "24")));
   engine.live = true;
+  // the copied wallets' trades from the chain: fills what the shared stream dropped, also after a restart
+  const syncCopied = () => void engine.syncCopied().catch((e) => log.warn(`web: chain sync: ${e.message}`));
+  syncCopied();
+  setInterval(syncCopied, 10 * 60_000).unref();
 
   streamEvents(wsUrl, (sig, ev) => {
     if (ev.kind === "trade" && !claim(sig, "full")) return;
@@ -282,7 +286,7 @@ async function main(): Promise<void> {
         const newCopied = copied.some((w) => !engine.settings[user].copied.includes(w));
         engine.saveSettings(user, s);
         followCopied();
-        if (newCopied) sampleSol();
+        if (newCopied) sampleSol(), syncCopied();
         if (gmgnKey) engine.setGmgnKey(user, gmgnKey);
         else if (j.gmgnRemove === true) engine.setGmgnKey(user, null);
         if (gmgnKey || newCopied) void engine.refreshGmgn(user);

@@ -8,6 +8,9 @@ import { createGunzip } from "node:zlib";
 import { RawRepeats, summarize, TokenBook, type Summary, type Token, type Trade, type TradeNews } from "../checker/tokens";
 import { gmgnApi, GmgnError } from "../gmgn";
 import { log } from "../log";
+import { ammEventsFromLogs, fetchPoolMints, toTradeEvent } from "../pump/amm";
+import { mcapSol, toSol } from "../pump/curve";
+import { eventsFromLogs, type TradeEvent } from "../pump/events";
 
 const DIR = "data/web";
 const SETTINGS = `${DIR}/settings.json`;
@@ -28,7 +31,8 @@ const SKIP_MINTS = new Set([
   "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", // USDC
   "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", // USDT
 ]);
-const MAX_WALLET_TRADES = 200;
+const MAX_WALLET_TRADES = 1000; // a busy copied wallet makes ~200 trades a day
+const WSOL = "So11111111111111111111111111111111111111112";
 const MAX_ALERTS = 200;
 
 export const isAddress = (s: string) => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s);
@@ -129,6 +133,8 @@ export class Engine {
   private costs = new Map<string, Cost>(); // `${wallet}:${mint}`
   siteCost: (wallet: string, mint: string) => Cost | undefined = () => undefined; // trades made from the site, in case the feed missed them
   private walletTrades = new Map<string, WalletTrade[]>(); // wallet -> newest last
+  private chainSigs = new Map<string, Set<string>>(); // copied wallet -> signatures already read from the chain
+  private poolMints = new Map<string, string | null>(); // PumpSwap pool -> its token (null: not a SOL pool)
   holdings = new Map<string, { at: number; items: Map<string, number>; error: string | null; sol?: number }>();
   private heldBy = new Map<string, Set<string>>(); // mint -> users holding it
   private alerts = new Map<string, Alert[]>(); // user -> newest last
@@ -236,6 +242,100 @@ export class Engine {
   }
 
   /** Trades of `wallets` from the raw trade log (for wallets added after the start). */
+  /**
+   * The copied wallets' trades read back from the chain: the shared pump.fun stream drops some, and a
+   * restart rebuilds from what it saved. Each transaction is read once; trades already seen live are
+   * not counted twice (same token, side and amount).
+   */
+  private syncing = false;
+  async syncCopied(hours = 24): Promise<void> {
+    if (this.syncing) return;
+    this.syncing = true;
+    try {
+      await this.syncAll(hours);
+    } finally {
+      this.syncing = false;
+    }
+  }
+
+  private async syncAll(hours: number): Promise<void> {
+    for (const w of [...this.copied]) {
+      try {
+        await this.syncWallet(w, Date.now() - hours * 3600_000);
+      } catch (e: any) {
+        log.warn(`web: chain sync of ${w}: ${e.message}`);
+      }
+    }
+  }
+
+  private async syncWallet(wallet: string, since: number): Promise<void> {
+    const seen = this.chainSigs.get(wallet) ?? new Set<string>();
+    const first = !this.chainSigs.has(wallet);
+    const todo: { sig: string; t: number }[] = [];
+    let before: string | undefined;
+    for (let page = 0; page < 5; page++) {
+      const sigs: any[] = (await rpc(this.httpUrl, "getSignaturesForAddress", [wallet, { limit: 1000, before }])) ?? [];
+      let done = sigs.length < 1000;
+      for (const x of sigs) {
+        if (!x.blockTime || x.blockTime * 1000 < since || seen.has(x.signature)) { done = true; break; }
+        if (!x.err) todo.push({ sig: x.signature, t: x.blockTime * 1000 });
+      }
+      if (done) break;
+      before = sigs[sigs.length - 1].signature;
+    }
+    const found: [string, Trade, number | null][] = [];
+    let failed = 0;
+    for (const { sig, t } of todo.reverse()) {
+      let tx: any = null;
+      for (let i = 0; i < 4 && !tx?.meta; i++) {
+        await new Promise((r) => setTimeout(r, i ? 1000 * i : 100)); // stay under the RPC's rate limit; wait longer after a refusal
+        tx = await rpc(this.httpUrl, "getTransaction", [sig, { encoding: "json", maxSupportedTransactionVersion: 0, commitment: "confirmed" }]).catch(() => null);
+      }
+      if (!tx?.meta) { failed++; continue; } // read again on the next sync
+      seen.add(sig);
+      for (const [mint, ev] of await this.tradesIn(tx.meta.logMessages ?? [])) {
+        if (ev.user !== wallet || !ev.solQuoted || ev.mayhem) continue;
+        const tr: Trade = { t, user: wallet, buy: ev.isBuy, sol: toSol(ev.solAmount), tokens: Number(ev.tokenAmount), mcap: mcapSol(ev.virtualSolReserves, ev.virtualTokenReserves) };
+        const pre = (tx.meta.preTokenBalances ?? []).find((b: any) => b.owner === wallet && b.mint === mint);
+        const held = pre ? Number(pre.uiTokenAmount.amount) : 0;
+        found.push([mint, tr, !tr.buy && held > 0 ? Math.min(1, tr.tokens / held) : null]);
+      }
+    }
+    this.chainSigs.set(wallet, seen);
+    const key = (mint: string, tr: Trade) => `${mint}:${tr.buy ? "b" : "s"}:${tr.tokens}`;
+    const live = this.walletTrades.get(wallet) ?? [];
+    if (first) {
+      // the chain is the record for the window; keep only live trades it does not have yet
+      const have = new Set(found.map(([m, tr]) => key(m, tr)));
+      const keep = live.filter((x) => x.t >= since && !have.has(key(x.mint, x)));
+      this.walletTrades.delete(wallet);
+      for (const k of [...this.costs.keys()]) if (k.startsWith(`${wallet}:`)) this.costs.delete(k);
+      for (const [m, tr, share] of found) this.record(wallet, m, tr, share);
+      for (const x of keep) this.record(wallet, x.mint, x, x.share);
+    } else {
+      const have = new Set(live.map((x) => key(x.mint, x)));
+      for (const [m, tr, share] of found) if (!have.has(key(m, tr))) this.record(wallet, m, tr, share);
+    }
+    this.walletTrades.get(wallet)?.sort((a, b) => a.t - b.t);
+    if (found.length || first) log.info(`web: chain sync ${wallet.slice(0, 6)}…: ${todo.length} new transactions, ${found.length} trades${failed ? `, ${failed} not read` : ""}`);
+  }
+
+  /** The pump.fun curve and PumpSwap trades in one transaction's logs, with their token. */
+  private async tradesIn(logs: string[]): Promise<[string, TradeEvent][]> {
+    const out: [string, TradeEvent][] = [];
+    for (const ev of eventsFromLogs(logs)) if (ev.kind === "trade") out.push([ev.data.mint, ev.data]);
+    for (const e of ammEventsFromLogs(logs)) {
+      if (!("isBuy" in e)) continue;
+      if (!this.poolMints.has(e.pool)) {
+        const p = await fetchPoolMints(this.httpUrl, e.pool);
+        this.poolMints.set(e.pool, p && p.quoteMint === WSOL ? p.baseMint : null);
+      }
+      const mint = this.poolMints.get(e.pool);
+      if (mint) out.push([mint, toTradeEvent(e, mint, WSOL)]);
+    }
+    return out;
+  }
+
   private async scanRaw(wallets: Set<string>, hours: number): Promise<void> {
     const since = Date.now() - hours * 3600_000;
     const found: [string, string, Trade][] = [];
@@ -802,6 +902,16 @@ export function signals(s: Summary, copiedSells: { t: number; share: number | nu
 }
 
 /** SOL balance of up to 100 wallets in one call; wallets that fail are left out. */
+async function rpc(httpUrl: string, method: string, params: unknown[]): Promise<any> {
+  const res = await fetch(httpUrl, {
+    method: "POST", headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(15_000),
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  const j: any = await res.json();
+  if (j.error) throw new Error(j.error.message ?? "RPC error");
+  return j.result;
+}
+
 async function fetchSols(httpUrl: string, owners: string[]): Promise<Map<string, number>> {
   const out = new Map<string, number>();
   try {
