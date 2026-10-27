@@ -81,6 +81,7 @@ async function main(): Promise<void> {
       for (const p of heldPools) if (!want.has(p)) mentions.remove(p), heldPools.delete(p);
     },
   );
+  engine.siteCost = (wallet, mint) => trader.cost(wallet, mint);
   // automatic buys: a copied wallet bought, so buy the same token for each user with auto-buy on
   engine.onCopiedBuy = (users, mint, tr) => {
     for (const user of users) {

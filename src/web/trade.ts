@@ -60,15 +60,36 @@ export class Trader {
   // kept warm so a buy needs a single RPC call: pump.fun's global state and fees, and a recent blockhash
   private pump: { global: Global; fees: FeeConfig | null; at: number } | null = null;
   private blockhash: { hash: string; at: number } | null = null;
+  private costs = new Map<string, { buySol: number; sellSol: number; bought: number; sold: number }>(); // `${wallet}:${mint}`, from the site's own trades
 
   constructor(private httpUrl: string) {
     if (existsSync(FILE)) this.conf = JSON.parse(readFileSync(FILE, "utf8"));
     if (existsSync(AUTO_FILE)) this.autoState = JSON.parse(readFileSync(AUTO_FILE, "utf8"));
+    if (existsSync(TRADE_LOG)) {
+      for (const line of readFileSync(TRADE_LOG, "utf8").split("\n")) {
+        const x = line ? JSON.parse(line) : null;
+        const wallet = x?.wallet ?? (x && this.conf[x.user] ? this.keypair(x.user)?.publicKey.toBase58() : null); // older lines had no wallet
+        if (x?.ok && wallet) this.addCost(wallet, x);
+      }
+    }
     this.conn = new Connection(httpUrl, "processed");
     this.sdk = new OnlinePumpSdk(this.conn);
     const warm = () => void this.warm().catch((e) => log.warn(`web: trade warm-up: ${e.message}`));
     warm();
     setInterval(warm, 20_000).unref(); // a blockhash stays valid ~60 s
+  }
+
+  private addCost(wallet: string, r: { side: string; mint: string; sol: number | null; tokens: number | null }): void {
+    const key = `${wallet}:${r.mint}`;
+    const c = this.costs.get(key) ?? { buySol: 0, sellSol: 0, bought: 0, sold: 0 };
+    if (r.side === "buy") (c.buySol += r.sol ?? 0), (c.bought += (r.tokens ?? 0) * 1e6);
+    else (c.sellSol += r.sol ?? 0), (c.sold += (r.tokens ?? 0) * 1e6);
+    this.costs.set(key, c);
+  }
+
+  /** What this wallet paid and got back on a token through the site (base units for tokens). */
+  cost(wallet: string, mint: string) {
+    return this.costs.get(`${wallet}:${mint}`);
   }
 
   /** What the browser may see: the wallet address and limits, never the key. */
@@ -299,7 +320,9 @@ export class Trader {
       out.error = e.message;
     } finally {
       this.busy.delete(user);
-      appendFileSync(TRADE_LOG, JSON.stringify({ t: Date.now(), user, ...out }) + "\n");
+      const wallet = this.keypair(user)?.publicKey.toBase58() ?? null;
+      if (out.ok && wallet) this.addCost(wallet, out);
+      appendFileSync(TRADE_LOG, JSON.stringify({ t: Date.now(), user, wallet, ...out }) + "\n");
       log.info(`web: ${user} ${side} ${mint} via ${out.route ?? "-"}${out.sendMs != null ? ` sent in ${out.sendMs} ms` : ` stopped after ${Date.now() - t0} ms`} ${out.ok ? "ok" : `failed: ${out.error}`} ${out.signature ?? ""}`);
     }
     return out;

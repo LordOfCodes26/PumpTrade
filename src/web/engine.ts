@@ -127,6 +127,7 @@ export class Engine {
   private own = new Set<string>(); // every user's wallets
   private copied = new Set<string>(); // every user's copied wallets
   private costs = new Map<string, Cost>(); // `${wallet}:${mint}`
+  siteCost: (wallet: string, mint: string) => Cost | undefined = () => undefined; // trades made from the site, in case the feed missed them
   private walletTrades = new Map<string, WalletTrade[]>(); // wallet -> newest last
   holdings = new Map<string, { at: number; items: Map<string, number>; error: string | null; sol?: number }>();
   private heldBy = new Map<string, Set<string>>(); // mint -> users holding it
@@ -595,9 +596,11 @@ export class Engine {
         const tok = this.book.get(mint);
         const mcap = this.mcapOf(mint);
         const valueSol = mcap !== null ? (amount / 1e15) * mcap : null;
-        const c = this.costs.get(`${wallet}:${mint}`);
         // P&L only when we saw (nearly) all of the buys behind the balance
-        const known = c && c.bought - c.sold >= amount * 0.95;
+        const covers = (x: Cost | undefined) => !!x && x.bought - x.sold >= amount * 0.95;
+        const fed = this.costs.get(`${wallet}:${mint}`), site = this.siteCost(wallet, mint);
+        const c = covers(fed) ? fed : covers(site) ? site : fed;
+        const known = covers(c) && c;
         const pnlSol = known && valueSol !== null ? valueSol + c.sellSol - c.buySol : null;
         const sum = tok ? summarize(tok, this.book.smart, now) : null;
         const copiedSells = this.copiedSells(s.copied, mint);
