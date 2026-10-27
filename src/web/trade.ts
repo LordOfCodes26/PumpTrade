@@ -1,10 +1,13 @@
 // Real trades from the website: each user stores the private key of their own trading wallet, the
-// server builds the swap with Jupiter (pump.fun curve and PumpSwap pools included), signs it and sends
-// it through our RPC. Keys live only in data/web/trade.json (mode 0600) and never go to the browser.
+// server builds the swap, signs it and sends it through our RPC (Helius). Buys of tokens still on the
+// pump.fun curve are built here with the pump SDK (one RPC call, ~100 ms); everything else (sells,
+// migrated tokens) goes through Jupiter. Keys live only in data/web/trade.json (mode 0600) and never go to the browser.
 // Limits per user: max SOL per buy and slippage; one trade at a time per user.
 // Auto-buy (off by default): when a copied wallet buys, buy the same token once with a fixed amount,
 // up to a daily SOL cap, skipping tokens the check marks as high risk.
-import { Keypair, VersionedTransaction } from "@solana/web3.js";
+import { getBuyTokenAmountFromSolAmount, OnlinePumpSdk, PUMP_SDK, type FeeConfig, type Global } from "@pump-fun/pump-sdk";
+import { ComputeBudgetProgram, Connection, Keypair, PublicKey, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
+import BN from "bn.js";
 import bs58 from "bs58";
 import { appendFileSync, chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { log } from "../log";
@@ -15,6 +18,9 @@ const AUTO_FILE = "data/web/auto.json"; // user -> today's spend and the tokens 
 const JUP = process.env.WEB_JUPITER_URL ?? "https://lite-api.jup.ag/swap/v1";
 const WSOL = "So11111111111111111111111111111111111111112";
 const MAX_PRIORITY_LAMPORTS = Number(process.env.WEB_TRADE_PRIORITY_LAMPORTS ?? 1_000_000); // 0.001 SOL cap per trade
+// pump.fun curve buys: a fixed priority fee (0.0002 SOL by default) over a 150k compute limit (a buy uses ~108k)
+const FAST_PRIORITY_LAMPORTS = Number(process.env.WEB_FAST_PRIORITY_LAMPORTS ?? 200_000);
+const FAST_CU = 150_000;
 
 export interface TradeConf {
   key: string; maxBuySol: number; slippagePct: number;
@@ -24,7 +30,10 @@ export interface TradeConf {
 export interface AutoChange { auto?: boolean; autoSol?: number; dailyCapSol?: number; skipRisky?: boolean }
 interface AutoState { day: string; spent: number; buys: number; mints: Record<string, number> } // mint -> when bought
 export interface Quote { side: "buy" | "sell"; mint: string; inAmount: string; outAmount: string; minOut: string; impactPct: number; route: string; tokens?: string; jup: any }
-export interface TradeResult { ok: boolean; signature: string | null; error: string | null; side: "buy" | "sell"; mint: string; sol: number | null; tokens: number | null }
+export interface TradeResult {
+  ok: boolean; signature: string | null; error: string | null; side: "buy" | "sell"; mint: string; sol: number | null; tokens: number | null;
+  route?: "pump.fun" | "jupiter"; sendMs?: number; // how long from the call to the transaction sent
+}
 
 export const DEFAULT_LIMITS = { maxBuySol: 0.1, slippagePct: 20 };
 export const DEFAULT_AUTO = { auto: false, autoSol: 0.02, dailyCapSol: 0.3, skipRisky: true };
@@ -34,10 +43,20 @@ export class Trader {
   private conf: Record<string, TradeConf> = {};
   private busy = new Set<string>();
   private autoState: Record<string, AutoState> = {};
+  private conn: Connection;
+  private sdk: OnlinePumpSdk;
+  // kept warm so a buy needs a single RPC call: pump.fun's global state and fees, and a recent blockhash
+  private pump: { global: Global; fees: FeeConfig | null; at: number } | null = null;
+  private blockhash: { hash: string; at: number } | null = null;
 
   constructor(private httpUrl: string) {
     if (existsSync(FILE)) this.conf = JSON.parse(readFileSync(FILE, "utf8"));
     if (existsSync(AUTO_FILE)) this.autoState = JSON.parse(readFileSync(AUTO_FILE, "utf8"));
+    this.conn = new Connection(httpUrl, "processed");
+    this.sdk = new OnlinePumpSdk(this.conn);
+    const warm = () => void this.warm().catch((e) => log.warn(`web: trade warm-up: ${e.message}`));
+    warm();
+    setInterval(warm, 20_000).unref(); // a blockhash stays valid ~60 s
   }
 
   /** What the browser may see: the wallet address and limits, never the key. */
@@ -108,6 +127,7 @@ export class Trader {
     const cap = c.dailyCapSol ?? DEFAULT_AUTO.dailyCapSol;
     if (a.spent + sol > cap + 1e-9) return { skipped: `daily cap reached (${a.spent.toFixed(2)} of ${cap} SOL spent today)` };
     if (risk && (c.skipRisky ?? true)) return { skipped: `high risk: ${risk}` };
+    if (this.busy.has(user)) return { skipped: "another trade was being sent" };
     a.mints[mint] = Date.now(); // before the trade: a second copied buy of the same token must not buy again
     this.saveAuto();
     const result = await this.trade(user, "buy", mint, sol);
@@ -115,6 +135,44 @@ export class Trader {
     else delete a.mints[mint]; // nothing sent: the next copied buy may try again
     this.saveAuto();
     return { result };
+  }
+
+  private async warm(): Promise<void> {
+    if (!Object.keys(this.conf).length) return; // nobody trades: spare the RPC credits
+    const [bh, pump] = await Promise.all([
+      this.conn.getLatestBlockhash("confirmed"),
+      !this.pump || Date.now() - this.pump.at > 10 * 60_000
+        ? Promise.all([this.sdk.fetchGlobal(), this.sdk.fetchFeeConfig().catch(() => null)]).then(([global, fees]) => ({ global, fees, at: Date.now() }))
+        : this.pump,
+    ]);
+    this.blockhash = { hash: bh.blockhash, at: Date.now() };
+    this.pump = pump;
+  }
+
+  /** A signed pump.fun curve buy, or null when the token is not on the curve (migrated, or not pump.fun). */
+  private async fastBuy(kp: Keypair, mint: string, lamports: bigint, slippagePct: number): Promise<{ raw: string; tokens: bigint } | null> {
+    if (!this.pump || !this.blockhash || Date.now() - this.blockhash.at > 50_000) await this.warm();
+    const { global, fees } = this.pump!;
+    const mintKey = new PublicKey(mint);
+    const st = await this.sdk.fetchBuyState(mintKey, kp.publicKey).catch(() => null);
+    if (!st || st.bondingCurve.complete) return null;
+    const quoteAmount = new BN(lamports.toString());
+    const amount = getBuyTokenAmountFromSolAmount({ global, feeConfig: fees, mintSupply: null, bondingCurve: st.bondingCurve, amount: quoteAmount, quoteMint: st.quoteMint });
+    const ixs = await PUMP_SDK.buyV2Instructions({
+      global, bondingCurveAccountInfo: st.bondingCurveAccountInfo, bondingCurve: st.bondingCurve, associatedUserAccountInfo: st.associatedUserAccountInfo,
+      mint: mintKey, user: kp.publicKey, amount, quoteAmount, slippage: slippagePct, quoteTokenProgram: st.quoteTokenProgram,
+    });
+    const msg = new TransactionMessage({
+      payerKey: kp.publicKey, recentBlockhash: this.blockhash!.hash,
+      instructions: [
+        ComputeBudgetProgram.setComputeUnitLimit({ units: FAST_CU }),
+        ComputeBudgetProgram.setComputeUnitPrice({ microLamports: Math.floor((FAST_PRIORITY_LAMPORTS * 1e6) / FAST_CU) }),
+        ...ixs,
+      ],
+    }).compileToV0Message();
+    const tx = new VersionedTransaction(msg);
+    tx.sign([kp]);
+    return { raw: Buffer.from(tx.serialize()).toString("base64"), tokens: BigInt(amount.toString()) };
   }
 
   private keypair(user: string): Keypair | null {
@@ -155,29 +213,46 @@ export class Trader {
     };
   }
 
-  /** Quotes again (prices move), then signs and sends; waits up to ~60 s for confirmation. */
+  /** Quotes again (prices move), then signs and sends; waits up to ~60 s for confirmation. One trade
+   * per user is being built and sent at a time; confirmations can overlap. */
   async trade(user: string, side: "buy" | "sell", mint: string, amount: number): Promise<TradeResult> {
     if (this.busy.has(user)) throw new Error("A trade is already running");
     this.busy.add(user);
     const out: TradeResult = { ok: false, signature: null, error: null, side, mint, sol: null, tokens: null };
+    const t0 = Date.now();
     try {
-      const q = await this.quote(user, side, mint, amount);
-      const kp = this.keypair(user)!;
-      const res = await fetch(`${JUP}/swap`, {
-        method: "POST", headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(15_000),
-        body: JSON.stringify({
-          quoteResponse: q.jup, userPublicKey: kp.publicKey.toBase58(), wrapAndUnwrapSol: true, dynamicComputeUnitLimit: true, dynamicSlippage: false,
-          prioritizationFeeLamports: { priorityLevelWithMaxLamports: { maxLamports: MAX_PRIORITY_LAMPORTS, priorityLevel: "veryHigh" } },
-        }),
-      });
-      const j: any = await res.json().catch(() => ({}));
-      if (!res.ok || !j.swapTransaction) throw new Error(`Could not build the swap${j.error ? ` (${j.error})` : ""}`);
-      const tx = VersionedTransaction.deserialize(Buffer.from(j.swapTransaction, "base64"));
-      tx.sign([kp]);
-      const raw = Buffer.from(tx.serialize()).toString("base64");
-      out.signature = await this.rpc("sendTransaction", [raw, { encoding: "base64", skipPreflight: true, maxRetries: 0 }]);
-      const sol = Number(side === "buy" ? q.inAmount : q.outAmount) / 1e9;
-      out.sol = +sol.toFixed(6);
+      const c = this.conf[user];
+      const kp = this.keypair(user);
+      let raw: string | null = null, tokensOut = 0n;
+      if (side === "buy" && c && kp && c.enabled !== false && amount > 0 && amount <= c.maxBuySol) {
+        // the balance check runs alongside the build: no extra wait
+        const lamports = BigInt(Math.round(amount * 1e9));
+        const [fast, bal] = await Promise.all([this.fastBuy(kp, mint, lamports, c.slippagePct), this.rpc("getBalance", [kp.publicKey.toBase58(), { commitment: "processed" }])]);
+        if (bal.value < amount * 1e9 + 5_000_000) throw new Error(`Not enough SOL: the wallet has ${(bal.value / 1e9).toFixed(3)} SOL (keep ~0.005 for fees)`);
+        if (fast) (raw = fast.raw), (tokensOut = fast.tokens), (out.route = "pump.fun"), (out.sol = amount);
+      }
+      if (raw) out.signature = await this.rpc("sendTransaction", [raw, { encoding: "base64", skipPreflight: true, maxRetries: 0 }]);
+      else {
+        out.route = "jupiter"; // sells, migrated tokens, and anything not on the pump.fun curve
+        const q = await this.quote(user, side, mint, amount);
+        const res = await fetch(`${JUP}/swap`, {
+          method: "POST", headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(15_000),
+          body: JSON.stringify({
+            quoteResponse: q.jup, userPublicKey: kp!.publicKey.toBase58(), wrapAndUnwrapSol: true, dynamicComputeUnitLimit: true, dynamicSlippage: false,
+            prioritizationFeeLamports: { priorityLevelWithMaxLamports: { maxLamports: MAX_PRIORITY_LAMPORTS, priorityLevel: "veryHigh" } },
+          }),
+        });
+        const j: any = await res.json().catch(() => ({}));
+        if (!res.ok || !j.swapTransaction) throw new Error(`Could not build the swap${j.error ? ` (${j.error})` : ""}`);
+        const tx = VersionedTransaction.deserialize(Buffer.from(j.swapTransaction, "base64"));
+        tx.sign([kp!]);
+        raw = Buffer.from(tx.serialize()).toString("base64");
+        out.signature = await this.rpc("sendTransaction", [raw, { encoding: "base64", skipPreflight: true, maxRetries: 0 }]);
+        out.sol = +(Number(side === "buy" ? q.inAmount : q.outAmount) / 1e9).toFixed(6);
+        tokensOut = BigInt(side === "buy" ? q.outAmount : q.inAmount);
+      }
+      out.sendMs = Date.now() - t0;
+      this.busy.delete(user); // sent: the next trade need not wait for this one to confirm
       // resend every 2 s until it lands or the blockhash expires (~60 s)
       for (let i = 0; i < 30; i++) {
         await new Promise((r) => setTimeout(r, 2_000));
@@ -187,13 +262,13 @@ export class Trader {
         if (i % 2 === 1) await this.rpc("sendTransaction", [raw, { encoding: "base64", skipPreflight: true, maxRetries: 0 }]).catch(() => null);
       }
       if (!out.ok) throw new Error("Not confirmed in 60 s: it may still land, check the link");
-      out.tokens = Number(side === "buy" ? q.outAmount : q.inAmount) / 1e6;
+      out.tokens = Number(tokensOut) / 1e6;
     } catch (e: any) {
       out.error = e.message;
     } finally {
       this.busy.delete(user);
       appendFileSync(TRADE_LOG, JSON.stringify({ t: Date.now(), user, ...out }) + "\n");
-      log.info(`web: ${user} ${side} ${mint} ${out.ok ? "ok" : `failed: ${out.error}`} ${out.signature ?? ""}`);
+      log.info(`web: ${user} ${side} ${mint} via ${out.route ?? "-"}${out.sendMs != null ? ` sent in ${out.sendMs} ms` : ` stopped after ${Date.now() - t0} ms`} ${out.ok ? "ok" : `failed: ${out.error}`} ${out.signature ?? ""}`);
     }
     return out;
   }

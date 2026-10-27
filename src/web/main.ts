@@ -17,7 +17,7 @@ import { fetchTokenMetadata } from "../metadata";
 import { tgCall } from "../notify";
 import { ammEventsFromLogs, fetchPoolMints, isPoolCreated, poolForMint, toTradeEvent } from "../pump/amm";
 import { mcapSol, toSol } from "../pump/curve";
-import type { TradeEvent } from "../pump/events";
+import { eventsFromLogs, type TradeEvent } from "../pump/events";
 import { Auth } from "./auth";
 import { Engine, isAddress, type Settings } from "./engine";
 import { ICON_SVG } from "./icon";
@@ -41,7 +41,21 @@ async function main(): Promise<void> {
 
   // PumpSwap trades: pools of held tokens, and every swap of a copied wallet
   const poolMint = new Map<string, string>();
-  const mentions = new MentionStream(wsUrl, (_sig, logs) => {
+  // copied wallets and held pools: a small stream, so it can use a faster paid RPC (Helius) without
+  // burning credits; the full pump.fun stream stays on RPC_WS_URL
+  const fastWsUrl = env("WEB_FAST_WS_URL") || wsUrl;
+  // a curve trade can come from both streams: the first one to see the transaction handles it
+  let curveBy = new Map<string, "fast" | "full">(); // signature -> stream
+  const claim = (sig: string, by: "fast" | "full") => {
+    const had = curveBy.get(sig);
+    if (had && had !== by) return false;
+    curveBy.set(sig, by);
+    if (curveBy.size > 50_000) curveBy = new Map([...curveBy].slice(-25_000));
+    return true;
+  };
+  const mentions = new MentionStream(fastWsUrl, (sig, logs) => {
+    const curve = eventsFromLogs(logs).filter((ev) => ev.kind === "trade");
+    if (curve.length && claim(sig, "fast")) for (const ev of curve) if (ev.kind === "trade") onTrade(ev.data, false);
     for (const e of ammEventsFromLogs(logs)) {
       if (isPoolCreated(e)) continue;
       const mint = poolMint.get(e.pool);
@@ -76,7 +90,7 @@ async function main(): Promise<void> {
         const lead = `copied wallet ${tr.user.slice(0, 4)}… bought ${tr.sol.toFixed(2)} SOL`;
         if ("result" in r) {
           const x = r.result;
-          if (x.ok) engine.notify(user, "ok", mint, `auto-bought for ${x.sol} SOL (${lead})`);
+          if (x.ok) engine.notify(user, "ok", mint, `auto-bought for ${x.sol} SOL (${lead}; sent in ${x.sendMs} ms via ${x.route})`);
           // the same failure (e.g. not enough SOL) is said once per 10 min, not for every copied buy
           else if (x.signature) engine.notify(user, "high", mint, `auto-buy not confirmed: ${x.error} (tx ${x.signature.slice(0, 8)}…)`);
           else engine.notify(user, "high", mint, `auto-buy failed: ${x.error}`, `auto-fail:${(x.error ?? "").split(":")[0]}`, 10 * 60_000);
@@ -114,7 +128,8 @@ async function main(): Promise<void> {
   await engine.book.replay(Number(env("WEB_REPLAY_H", "24")));
   engine.live = true;
 
-  streamEvents(wsUrl, (_sig, ev) => {
+  streamEvents(wsUrl, (sig, ev) => {
+    if (ev.kind === "trade" && !claim(sig, "full")) return;
     if (ev.kind === "create") {
       const c = ev.data;
       if (c.solQuoted && !c.mayhem) engine.book.onCreate({ t: Date.now(), mint: c.mint, name: c.name, symbol: c.symbol, uri: c.uri, creator: c.creator, user: c.user });
