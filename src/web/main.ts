@@ -22,7 +22,7 @@ import { Auth } from "./auth";
 import { Engine, isAddress, type Settings } from "./engine";
 import { ICON_SVG } from "./icon";
 import { APP, LOGIN } from "./page";
-import { Trader } from "./trade";
+import { SENDER_TIPS, Trader } from "./trade";
 
 const WSOL = "So11111111111111111111111111111111111111112";
 const env = (k: string, def = "") => (process.env[k] ?? def).trim();
@@ -249,7 +249,8 @@ async function main(): Promise<void> {
         const maxBuySol = Number(j.maxBuySol), slippagePct = Number(j.slippagePct);
         if (j.maxBuySol !== undefined && !(maxBuySol > 0 && maxBuySol <= 10)) return send(res, 400, { error: "Max buy is between 0 and 10 SOL" });
         if (j.slippagePct !== undefined && !(slippagePct >= 1 && slippagePct <= 50)) return send(res, 400, { error: "Slippage is between 1% and 50%" });
-        const autoSol = Number(j.autoSol), dailyCapSol = Number(j.dailyCapSol);
+        const autoSol = Number(j.autoSol), dailyCapSol = Number(j.dailyCapSol), senderTip = Number(j.senderTip);
+        if (j.senderTip !== undefined && !SENDER_TIPS.includes(senderTip)) return send(res, 400, { error: "Unknown Sender tip" });
         if (j.autoSol !== undefined && !(autoSol > 0 && autoSol <= (j.maxBuySol !== undefined ? maxBuySol : trader.info(user).maxBuySol))) return send(res, 400, { error: "SOL per auto-buy must be above 0 and at most your max per buy" });
         if (j.dailyCapSol !== undefined && !(dailyCapSol > 0 && dailyCapSol <= 100)) return send(res, 400, { error: "Daily cap is between 0 and 100 SOL" });
         let warning = "";
@@ -271,7 +272,7 @@ async function main(): Promise<void> {
         if (j.tradeRemove === true) trader.set(user, { key: null });
         else trader.set(user, { key: kp ?? undefined, maxBuySol: j.maxBuySol !== undefined ? maxBuySol : undefined, slippagePct: j.slippagePct !== undefined ? slippagePct : undefined, enabled: typeof j.tradeEnabled === "boolean" ? j.tradeEnabled : undefined,
           auto: typeof j.auto === "boolean" ? j.auto : undefined, skipRisky: typeof j.skipRisky === "boolean" ? j.skipRisky : undefined,
-          autoSol: j.autoSol !== undefined ? autoSol : undefined, dailyCapSol: j.dailyCapSol !== undefined ? dailyCapSol : undefined });
+          autoSol: j.autoSol !== undefined ? autoSol : undefined, senderTip: j.senderTip !== undefined ? senderTip : undefined, dailyCapSol: j.dailyCapSol !== undefined ? dailyCapSol : undefined });
         if (wasAuto !== trader.autoOn(user)) log.info(`web: ${user} turned auto-buy ${wasAuto ? "off" : "on"}`);
         if (typeof j.tradeEnabled === "boolean" && !kp) log.info(`web: ${user} turned trading ${j.tradeEnabled ? "on" : "off"}`);
         if (kp) log.info(`web: ${user} set trading wallet ${kp.publicKey.toBase58()}`);

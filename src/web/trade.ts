@@ -5,8 +5,8 @@
 // Limits per user: max SOL per buy and slippage; one trade at a time per user.
 // Auto-buy (off by default): when a copied wallet buys, buy the same token once with a fixed amount,
 // up to a daily SOL cap, skipping tokens the check marks as high risk.
-import { getBuyTokenAmountFromSolAmount, OnlinePumpSdk, PUMP_SDK, type FeeConfig, type Global } from "@pump-fun/pump-sdk";
-import { ComputeBudgetProgram, Connection, Keypair, PublicKey, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
+import { getBuyV3TokenAmountFromQuoteAmount, OnlinePumpSdk, PUMP_SDK, type FeeConfig, type Global } from "@pump-fun/pump-sdk";
+import { ComputeBudgetProgram, Connection, Keypair, PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import BN from "bn.js";
 import bs58 from "bs58";
 import { appendFileSync, chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -18,13 +18,25 @@ const AUTO_FILE = "data/web/auto.json"; // user -> today's spend and the tokens 
 const JUP = process.env.WEB_JUPITER_URL ?? "https://lite-api.jup.ag/swap/v1";
 const WSOL = "So11111111111111111111111111111111111111112";
 const MAX_PRIORITY_LAMPORTS = Number(process.env.WEB_TRADE_PRIORITY_LAMPORTS ?? 1_000_000); // 0.001 SOL cap per trade
-// pump.fun curve buys: a fixed priority fee (0.0002 SOL by default) over a 150k compute limit (a buy uses ~108k)
+// pump.fun curve buys: a fixed priority fee (0.0002 SOL by default) over a 150k compute limit (a buy uses ~60-85k)
 const FAST_PRIORITY_LAMPORTS = Number(process.env.WEB_FAST_PRIORITY_LAMPORTS ?? 200_000);
 const FAST_CU = 150_000;
+// Helius Sender: sends a buy on several fast routes at once; each transaction must tip one of these
+// accounts (0.001 SOL: every route; less: fewer routes). Keyless (1 send/s), as the regional endpoints
+// are plain HTTP and would expose the API key. https://www.helius.dev/docs/sending-transactions/sender
+const SENDER_URL = process.env.WEB_SENDER_URL ?? "http://fra-sender.helius-rpc.com/fast";
+const SENDER_TIP_ACCOUNTS = [
+  "4ACfpUFoaSD9bfPdeu6DBt89gB6ENTeHBXCAi87NhDEE", "D2L6yPZ2FmmmTKPgzaMKdhu6EWZcTpLy1Vhx8uvZe7NZ", "9bnz4RShgq1hAnLnZbP8kbgBg1kEmcJBYQq3gQbmnSta",
+  "5VY91ws6B2hMmBFRsXkoAAdsPHBJwRfBht4DXox3xkwn", "2nyhqdwKcJZR2vcqCyrYsaPVdAnFoJjiksCXJ7hfEYgD", "2q5pghRs6arqVjRvT5gfgWfWcHWmw1ZuCzphgd5KfWGJ",
+  "wyvPkWjVZz1M8fHQnMMCDTQDbkManefNNhweYk5WkcF", "3KCKozbAaF75qEU33jtzozcJ29yJuaLJTy2jFdzUY8bT", "4vieeGHPYPG2MmyPRcYjdiDmmhN3ww7hsFNap8pVN3Ey",
+  "4TQLFNWK8AovT1gFvda5jfw2oJeRMKEmw7aH6MGBJ3or",
+].map((a) => new PublicKey(a));
+export const SENDER_TIPS = [0, 0.0002, 0.001]; // SOL: off, fewer routes, every route
 
 export interface TradeConf {
   key: string; maxBuySol: number; slippagePct: number;
   enabled?: boolean; // missing = on
+  senderTip?: number; // SOL tip per pump.fun buy for Helius Sender; 0 or missing = off
   auto?: boolean; autoSol?: number; dailyCapSol?: number; skipRisky?: boolean; // auto-buy
 }
 export interface AutoChange { auto?: boolean; autoSol?: number; dailyCapSol?: number; skipRisky?: boolean }
@@ -32,7 +44,7 @@ interface AutoState { day: string; spent: number; buys: number; mints: Record<st
 export interface Quote { side: "buy" | "sell"; mint: string; inAmount: string; outAmount: string; minOut: string; impactPct: number; route: string; tokens?: string; jup: any }
 export interface TradeResult {
   ok: boolean; signature: string | null; error: string | null; side: "buy" | "sell"; mint: string; sol: number | null; tokens: number | null;
-  route?: "pump.fun" | "jupiter"; sendMs?: number; // how long from the call to the transaction sent
+  route?: "pump.fun" | "pump.fun+sender" | "jupiter"; sendMs?: number; // how long from the call to the transaction sent
 }
 
 export const DEFAULT_LIMITS = { maxBuySol: 0.1, slippagePct: 20 };
@@ -65,8 +77,8 @@ export class Trader {
     const a = this.autoOf(user);
     const auto = { auto: c?.auto ?? DEFAULT_AUTO.auto, autoSol: c?.autoSol ?? DEFAULT_AUTO.autoSol, dailyCapSol: c?.dailyCapSol ?? DEFAULT_AUTO.dailyCapSol,
       skipRisky: c?.skipRisky ?? DEFAULT_AUTO.skipRisky, today: { spent: +a.spent.toFixed(4), buys: a.buys } };
-    return c ? { wallet: this.keypair(user)!.publicKey.toBase58(), enabled: c.enabled !== false, maxBuySol: c.maxBuySol, slippagePct: c.slippagePct, ...auto }
-      : { wallet: null, enabled: false, ...DEFAULT_LIMITS, ...auto };
+    return c ? { wallet: this.keypair(user)!.publicKey.toBase58(), enabled: c.enabled !== false, maxBuySol: c.maxBuySol, slippagePct: c.slippagePct, senderTip: c.senderTip ?? 0, ...auto }
+      : { wallet: null, enabled: false, ...DEFAULT_LIMITS, senderTip: 0, ...auto };
   }
 
   /** Checks a pasted private key (base58, or a JSON byte array as Solana CLI keeps it); gives its address. */
@@ -80,7 +92,7 @@ export class Trader {
     }
   }
 
-  set(user: string, change: { key?: Keypair | null; maxBuySol?: number; slippagePct?: number; enabled?: boolean } & AutoChange): void {
+  set(user: string, change: { key?: Keypair | null; maxBuySol?: number; slippagePct?: number; enabled?: boolean; senderTip?: number } & AutoChange): void {
     if (change.key === null) delete this.conf[user];
     else {
       const c = this.conf[user] ?? (change.key ? { key: "", ...DEFAULT_LIMITS } : null);
@@ -89,6 +101,7 @@ export class Trader {
       if (change.maxBuySol !== undefined) c.maxBuySol = change.maxBuySol;
       if (change.slippagePct !== undefined) c.slippagePct = change.slippagePct;
       if (change.enabled !== undefined) c.enabled = change.enabled;
+      if (change.senderTip !== undefined) c.senderTip = change.senderTip;
       for (const k of ["auto", "autoSol", "dailyCapSol", "skipRisky"] as const) if (change[k] !== undefined) (c as any)[k] = change[k];
       this.conf[user] = c;
     }
@@ -147,27 +160,45 @@ export class Trader {
     ]);
     this.blockhash = { hash: bh.blockhash, at: Date.now() };
     this.pump = pump;
+    // keep the connection to Sender open, so a buy does not wait for a new one
+    if (Object.values(this.conf).some((c) => c.senderTip)) void fetch(SENDER_URL.replace(/\/fast$/, "/ping"), { signal: AbortSignal.timeout(3_000) }).catch(() => null);
   }
 
-  /** A signed pump.fun curve buy, or null when the token is not on the curve (migrated, or not pump.fun). */
-  private async fastBuy(kp: Keypair, mint: string, lamports: bigint, slippagePct: number): Promise<{ raw: string; tokens: bigint } | null> {
+  /**
+   * A signed pump.fun curve buy ("buy exact SOL in": spends at most `lamports`, fees included, and
+   * wants the quoted tokens less slippage), or null when the token is not on the curve (migrated, not
+   * pump.fun, or a kind the SDK does not build): the caller then goes through Jupiter.
+   */
+  private async fastBuy(kp: Keypair, mint: string, lamports: bigint, slippagePct: number, tipSol: number): Promise<{ raw: string; tokens: bigint } | null> {
     if (!this.pump || !this.blockhash || Date.now() - this.blockhash.at > 50_000) await this.warm();
     const { global, fees } = this.pump!;
+    if (!fees) return null;
     const mintKey = new PublicKey(mint);
-    const st = await this.sdk.fetchBuyState(mintKey, kp.publicKey).catch(() => null);
-    if (!st || st.bondingCurve.complete) return null;
+    // the mint's owner is its token program (classic or Token-2022): read alongside the curve
+    const [st, mintInfo] = await Promise.all([this.sdk.fetchBuyState(mintKey, kp.publicKey).catch(() => null), this.conn.getAccountInfo(mintKey).catch(() => null)]);
+    if (!st || !mintInfo || st.bondingCurve.complete) return null;
     const quoteAmount = new BN(lamports.toString());
-    const amount = getBuyTokenAmountFromSolAmount({ global, feeConfig: fees, mintSupply: null, bondingCurve: st.bondingCurve, amount: quoteAmount, quoteMint: st.quoteMint });
-    const ixs = await PUMP_SDK.buyV2Instructions({
-      global, bondingCurveAccountInfo: st.bondingCurveAccountInfo, bondingCurve: st.bondingCurve, associatedUserAccountInfo: st.associatedUserAccountInfo,
-      mint: mintKey, user: kp.publicKey, amount, quoteAmount, slippage: slippagePct, quoteTokenProgram: st.quoteTokenProgram,
-    });
+    let amount: BN, ixs;
+    try {
+      amount = getBuyV3TokenAmountFromQuoteAmount({ global, feeConfig: fees, mintSupply: st.bondingCurve.tokenTotalSupply, bondingCurve: st.bondingCurve, amount: quoteAmount, curveBaseTokenBalance: st.curveBaseTokenBalance });
+      // no user token account passed: the SDK adds an idempotent create, right for either token program
+      ixs = await PUMP_SDK.buyExactQuoteInV3Instructions({
+        bondingCurve: st.bondingCurve, associatedUserAccountInfo: null, mint: mintKey, user: kp.publicKey, amount, quoteAmount,
+        slippage: slippagePct, tokenProgram: mintInfo.owner, quoteTokenProgram: st.quoteTokenProgram,
+      });
+    } catch (e: any) {
+      log.warn(`web: pump.fun buy of ${mint} not built (${e.message}), using Jupiter`);
+      return null;
+    }
     const msg = new TransactionMessage({
       payerKey: kp.publicKey, recentBlockhash: this.blockhash!.hash,
       instructions: [
         ComputeBudgetProgram.setComputeUnitLimit({ units: FAST_CU }),
         ComputeBudgetProgram.setComputeUnitPrice({ microLamports: Math.floor((FAST_PRIORITY_LAMPORTS * 1e6) / FAST_CU) }),
         ...ixs,
+        ...(tipSol > 0 ? [SystemProgram.transfer({
+          fromPubkey: kp.publicKey, toPubkey: SENDER_TIP_ACCOUNTS[Math.floor(Math.random() * SENDER_TIP_ACCOUNTS.length)], lamports: Math.round(tipSol * 1e9),
+        })] : []),
       ],
     }).compileToV0Message();
     const tx = new VersionedTransaction(msg);
@@ -227,11 +258,12 @@ export class Trader {
       if (side === "buy" && c && kp && c.enabled !== false && amount > 0 && amount <= c.maxBuySol) {
         // the balance check runs alongside the build: no extra wait
         const lamports = BigInt(Math.round(amount * 1e9));
-        const [fast, bal] = await Promise.all([this.fastBuy(kp, mint, lamports, c.slippagePct), this.rpc("getBalance", [kp.publicKey.toBase58(), { commitment: "processed" }])]);
-        if (bal.value < amount * 1e9 + 5_000_000) throw new Error(`Not enough SOL: the wallet has ${(bal.value / 1e9).toFixed(3)} SOL (keep ~0.005 for fees)`);
-        if (fast) (raw = fast.raw), (tokensOut = fast.tokens), (out.route = "pump.fun"), (out.sol = amount);
+        const [fast, bal] = await Promise.all([this.fastBuy(kp, mint, lamports, c.slippagePct, c.senderTip ?? 0), this.rpc("getBalance", [kp.publicKey.toBase58(), { commitment: "processed" }])]);
+        if (bal.value < (amount + (c.senderTip ?? 0)) * 1e9 + 5_000_000) throw new Error(`Not enough SOL: the wallet has ${(bal.value / 1e9).toFixed(3)} SOL (keep ~0.005 for fees)`);
+        if (fast) (raw = fast.raw), (tokensOut = fast.tokens), (out.route = c.senderTip ? "pump.fun+sender" : "pump.fun"), (out.sol = amount);
       }
-      if (raw) out.signature = await this.rpc("sendTransaction", [raw, { encoding: "base64", skipPreflight: true, maxRetries: 0 }]);
+      if (raw && c?.senderTip) out.signature = await this.sendBoth(raw);
+      else if (raw) out.signature = await this.rpc("sendTransaction", [raw, { encoding: "base64", skipPreflight: true, maxRetries: 0 }]);
       else {
         out.route = "jupiter"; // sells, migrated tokens, and anything not on the pump.fun curve
         const q = await this.quote(user, side, mint, amount);
@@ -271,6 +303,23 @@ export class Trader {
       log.info(`web: ${user} ${side} ${mint} via ${out.route ?? "-"}${out.sendMs != null ? ` sent in ${out.sendMs} ms` : ` stopped after ${Date.now() - t0} ms`} ${out.ok ? "ok" : `failed: ${out.error}`} ${out.signature ?? ""}`);
     }
     return out;
+  }
+
+  /** Sends to Helius Sender and our RPC at once; the first to accept it gives the signature. */
+  private sendBoth(raw: string): Promise<string> {
+    const params = [raw, { encoding: "base64", skipPreflight: true, maxRetries: 0 }];
+    const sender = fetch(SENDER_URL, {
+      method: "POST", headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(5_000),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "sendTransaction", params }),
+    }).then(async (r) => {
+      const j: any = await r.json();
+      if (!j.result) throw new Error(`Sender: ${j.error?.message ?? r.status}`);
+      return j.result as string;
+    });
+    sender.catch((e) => log.warn(`web: ${e.message}`));
+    return Promise.any([sender, this.rpc("sendTransaction", params)]).catch((e: AggregateError) => {
+      throw e.errors?.[1] ?? e;
+    });
   }
 
   private async tokenBalance(owner: string, mint: string): Promise<bigint> {

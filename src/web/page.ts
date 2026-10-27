@@ -10,7 +10,7 @@ const STYLE = /* css */ `
 *{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;-webkit-font-smoothing:antialiased}
 a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
-button,input,textarea{font:inherit;color:inherit}
+button,input,textarea,select{font:inherit;color:inherit}
 .num{font-variant-numeric:tabular-nums}.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
 .mute{color:var(--mute)}.faint{color:var(--faint)}.up{color:var(--up)}.down{color:var(--down)}.warnc{color:var(--warn)}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:34px;padding:0 14px;border-radius:9px;border:1px solid var(--line2);background:var(--card2);color:var(--ink);cursor:pointer;text-decoration:none!important;white-space:nowrap;font-weight:500;transition:background .15s,border-color .15s,transform .05s}
@@ -19,8 +19,8 @@ button,input,textarea{font:inherit;color:inherit}
 .btn.sell{background:var(--down);border-color:transparent;color:#fff;font-weight:650;letter-spacing:.2px;box-shadow:0 4px 14px var(--down-bg)}.btn.sell:hover{filter:brightness(1.08)}
 .btn.ghost{background:transparent;border-color:transparent;color:var(--mute);padding:0 10px}.btn.ghost:hover{background:var(--card2);color:var(--ink)}
 .btn.sm{height:28px;padding:0 10px;font-size:12px;border-radius:8px}
-input,textarea{width:100%;background:var(--bg2);border:1px solid var(--line2);border-radius:10px;padding:10px 12px;outline:none;transition:border-color .15s,box-shadow .15s}
-input:focus,textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-bg)}
+input,textarea,select{width:100%;background:var(--bg2);border:1px solid var(--line2);border-radius:10px;padding:10px 12px;outline:none;transition:border-color .15s,box-shadow .15s}
+input:focus,textarea:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-bg)}
 textarea{min-height:96px;resize:vertical;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px;box-shadow:var(--shadow)}
 .logo{width:28px;height:28px;flex:none;display:block}
@@ -193,6 +193,8 @@ details{margin-top:10px}summary{cursor:pointer;color:var(--accent);font-size:13p
     <div style="display:flex;gap:16px;flex-wrap:wrap">
       <label>Max SOL per buy <span>The site refuses bigger buys.</span><input id="s-mb" type="number" min="0.001" max="10" step="0.001" style="max-width:140px"></label>
       <label>Slippage % <span>pump.fun moves fast: 15–25% is usual.</span><input id="s-sl" type="number" min="1" max="50" step="1" style="max-width:140px"></label></div>
+    <label>Fast sending (Helius Sender) <span>pump.fun buys also go out on Helius’s fast routes, for a tip on top of each buy. Lands sooner, costs more.</span>
+      <select id="s-tip" style="max-width:360px"><option value="0">Off</option><option value="0.0002">On · tip 0.0002 SOL (fewer routes)</option><option value="0.001">On · tip 0.001 SOL (every route, fastest)</option></select></label>
     <div class="autoset"><div style="display:flex;align-items:center;gap:10px"><b>Auto-buy</b> <span id="a-st" class="pill"></span>
       <label class="switch" title="Turn auto-buy on or off"><input type="checkbox" id="a-on"><i></i></label></div>
       <div class="faint" style="font-size:12px;margin:4px 0 10px">When a wallet you copy buys a token, this site buys it too, once per token, with the wallet above. Turn GMGN’s copy trade off, or both will buy. Selling stays with you: use the Sell buttons and the alerts.</div>
@@ -639,11 +641,12 @@ function fillSettings() {
   $("#a-risk").checked = me.trade.skipRisky;
   $("#a-today").textContent = "Today: " + me.trade.today.buys + " auto-buy" + (me.trade.today.buys === 1 ? "" : "s") + ", " + sol(me.trade.today.spent) + " of " + me.trade.dailyCapSol + " SOL.";
   $("#s-sl").value = me.trade.slippagePct;
+  $("#s-tip").value = String(me.trade.senderTip || 0);
   $("#posnote").textContent = on ? "Sell buttons trade right here with " + short(me.trade.wallet) + ", after you confirm." + (auto ? " Auto-buy is on." : "") : "“Sell” opens the token on GMGN. " + (me.trade.wallet ? "Trading on this site is turned off in Settings." : "To sell from this site, add your trading wallet’s key in Settings.");
 }
 async function saveSettings(extra) {
   $("#setmsg").innerHTML = '<span class="mute">Saving…</span>';
-  const r = await api("/api/settings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Object.assign({ wallets: $("#s-w").value, copied: $("#s-c").value, tgChatId: $("#s-t").value, gmgnKey: $("#s-g").value, tradeKey: $("#s-k").value, maxBuySol: +$("#s-mb").value, slippagePct: +$("#s-sl").value,
+  const r = await api("/api/settings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Object.assign({ wallets: $("#s-w").value, copied: $("#s-c").value, tgChatId: $("#s-t").value, gmgnKey: $("#s-g").value, tradeKey: $("#s-k").value, maxBuySol: +$("#s-mb").value, slippagePct: +$("#s-sl").value, senderTip: +$("#s-tip").value,
     autoSol: +$("#a-sol").value, dailyCapSol: +$("#a-cap").value, skipRisky: $("#a-risk").checked }, extra)) });
   if (r.error) { $("#setmsg").innerHTML = '<span class="pill high">' + esc(r.error) + "</span>"; return; }
   me.settings = r.settings; me.gmgn = r.gmgn; me.trade = r.trade; fillSettings();
