@@ -126,7 +126,7 @@ export class Engine {
   private copied = new Set<string>(); // every user's copied wallets
   private costs = new Map<string, Cost>(); // `${wallet}:${mint}`
   private walletTrades = new Map<string, WalletTrade[]>(); // wallet -> newest last
-  holdings = new Map<string, { at: number; items: Map<string, number>; error: string | null }>();
+  holdings = new Map<string, { at: number; items: Map<string, number>; error: string | null; sol?: number }>();
   private heldBy = new Map<string, Set<string>>(); // mint -> users holding it
   private alerts = new Map<string, Alert[]>(); // user -> newest last
   private nextAlert = 1;
@@ -285,6 +285,10 @@ export class Engine {
       if (items) this.holdings.set(w, { at: Date.now(), items, error: null });
       else this.holdings.set(w, { at: prev?.at ?? 0, items: prev?.items ?? new Map(), error: "RPC error, showing the last known balances" });
       await new Promise((r) => setTimeout(r, 1_000)); // stay under the public RPC's rate limit
+    }
+    for (const [w, sol] of await fetchSols(this.httpUrl, wallets.slice(0, 100))) {
+      const h = this.holdings.get(w);
+      if (h) h.sol = sol;
     }
     for (const w of this.holdings.keys()) if (!this.own.has(w)) this.holdings.delete(w);
     const heldBy = new Map<string, Set<string>>();

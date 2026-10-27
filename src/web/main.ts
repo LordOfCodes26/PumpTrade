@@ -1,6 +1,6 @@
 // Private website for copy trading: the copy trade buys, you decide when to sell. Shows what your
 // wallets hold with live sell signals and alerts, the wallets you copy, a token check and the
-// paper bot. Read-only: no private keys, no transactions; "Sell" opens the token on GMGN.
+// paper bot. Trades too, when a user stores their trading wallet's key (src/web/trade.ts).
 //   npm run web
 // Separate from the Telegram bots: own process, own stream. Needs WEB_USERS in .env
 // ("name:password,name2:password2"). WEB_PORT (8090), WEB_HOST (0.0.0.0), WEB_TRUST_PROXY=1
@@ -22,6 +22,7 @@ import { Auth } from "./auth";
 import { Engine, isAddress, type Settings } from "./engine";
 import { ICON_SVG } from "./icon";
 import { APP, LOGIN } from "./page";
+import { Trader } from "./trade";
 
 const WSOL = "So11111111111111111111111111111111111111112";
 const env = (k: string, def = "") => (process.env[k] ?? def).trim();
@@ -32,6 +33,7 @@ async function main(): Promise<void> {
   if (!auth.names.length) throw new Error('set WEB_USERS in .env, e.g. WEB_USERS="me:long-password,friend:another-password"');
   const wsUrl = env("RPC_WS_URL", "wss://api.mainnet-beta.solana.com");
   const httpUrl = env("RPC_HTTP_URL") || wsUrl.replace(/^ws/, "http");
+  const trader = new Trader(httpUrl);
   const botState = `http://127.0.0.1:${env("DASHBOARD_PORT", "8080")}/api/state`;
   const tgToken = env("TELEGRAM_BOT_TOKEN");
   const links = env("WEB_LINKS", DEFAULT_LINKS).split(",").map((s) => s.split("|")).filter((p) => p.length === 2 && p[1].includes("{mint}"))
@@ -195,7 +197,7 @@ async function main(): Promise<void> {
 
     switch (url.pathname) {
       case "/api/me":
-        return send(res, 200, { user, settings: engine.settings[user], links, solUsd: engine.solUsd, gmgn: gmgnInfo(user) });
+        return send(res, 200, { user, settings: engine.settings[user], links, solUsd: engine.solUsd, gmgn: gmgnInfo(user), trade: trader.info(user) });
       case "/api/settings": {
         if (req.method !== "POST" || !String(req.headers["content-type"]).startsWith("application/json")) return send(res, 400, { error: "POST JSON" });
         const j = JSON.parse(await body(req));
@@ -208,6 +210,13 @@ async function main(): Promise<void> {
         if (tgChatId && !/^-?\d{4,20}$/.test(tgChatId)) return send(res, 400, { error: "Telegram chat id is a number" });
         const gmgnKey = String(j.gmgnKey ?? "").trim();
         if (gmgnKey && !/^[\w.-]{8,256}$/.test(gmgnKey)) return send(res, 400, { error: "That does not look like a GMGN API key" });
+        const tradeKey = String(j.tradeKey ?? "").trim();
+        const kp = tradeKey ? Trader.parseKey(tradeKey) : null;
+        if (tradeKey && !kp) return send(res, 400, { error: "That is not a Solana private key (base58 text, as Phantom or GMGN export it)" });
+        if (kp && !wallets.includes(kp.publicKey.toBase58())) return send(res, 400, { error: `This key belongs to ${kp.publicKey.toBase58()}: add that address to My wallets first` });
+        const maxBuySol = Number(j.maxBuySol), slippagePct = Number(j.slippagePct);
+        if (j.maxBuySol !== undefined && !(maxBuySol > 0 && maxBuySol <= 10)) return send(res, 400, { error: "Max buy is between 0 and 10 SOL" });
+        if (j.slippagePct !== undefined && !(slippagePct >= 1 && slippagePct <= 50)) return send(res, 400, { error: "Slippage is between 1% and 50%" });
         let warning = "";
         if (gmgnKey) {
           // check the key before saving it: a wrong key would only show up later as an error on the wallets page
@@ -223,19 +232,41 @@ async function main(): Promise<void> {
         if (gmgnKey) engine.setGmgnKey(user, gmgnKey);
         else if (j.gmgnRemove === true) engine.setGmgnKey(user, null);
         if (gmgnKey || newCopied) void engine.refreshGmgn(user);
-        if (warning) return send(res, 200, { settings: s, gmgn: gmgnInfo(user), warning });
+        if (j.tradeRemove === true) trader.set(user, { key: null });
+        else trader.set(user, { key: kp ?? undefined, maxBuySol: j.maxBuySol !== undefined ? maxBuySol : undefined, slippagePct: j.slippagePct !== undefined ? slippagePct : undefined, enabled: typeof j.tradeEnabled === "boolean" ? j.tradeEnabled : undefined });
+        if (typeof j.tradeEnabled === "boolean" && !kp) log.info(`web: ${user} turned trading ${j.tradeEnabled ? "on" : "off"}`);
+        if (kp) log.info(`web: ${user} set trading wallet ${kp.publicKey.toBase58()}`);
+        if (warning) return send(res, 200, { settings: s, gmgn: gmgnInfo(user), trade: trader.info(user), warning });
         if (tgChatId && tgToken) {
           const r = await tgCall(tgToken, "sendMessage", { chat_id: tgChatId, text: "✅ PumpBot website alerts will arrive here." }).catch(() => null);
-          if (!r?.ok) return send(res, 200, { settings: s, gmgn: gmgnInfo(user), warning: "Saved, but the Telegram test message failed. Open the bot in Telegram and press Start first." });
+          if (!r?.ok) return send(res, 200, { settings: s, gmgn: gmgnInfo(user), trade: trader.info(user), warning: "Saved, but the Telegram test message failed. Open the bot in Telegram and press Start first." });
         }
-        return send(res, 200, { settings: s, gmgn: gmgnInfo(user) });
+        return send(res, 200, { settings: s, gmgn: gmgnInfo(user), trade: trader.info(user) });
       }
       case "/api/positions": {
         const all = engine.positions(user); // sorted by value; names only for the top ones (one RPC call each)
         const positions = [...(await Promise.all(all.slice(0, 60).map(named))), ...all.slice(60)];
-        const wallets = engine.settings[user].wallets.map((w) => ({ wallet: w, at: engine.holdings.get(w)?.at ?? 0, error: engine.holdings.get(w)?.error ?? null }));
+        const wallets = engine.settings[user].wallets.map((w) => ({ wallet: w, at: engine.holdings.get(w)?.at ?? 0, error: engine.holdings.get(w)?.error ?? null, sol: engine.holdings.get(w)?.sol ?? null }));
         const results = await Promise.all(engine.resultsOf(user).slice(0, 30).map(named));
         return send(res, 200, { positions, wallets, results, alerts: engine.alertsFor(user, Number(url.searchParams.get("since") ?? 0)), solUsd: engine.solUsd });
+      }
+      case "/api/quote":
+      case "/api/trade": {
+        // JSON only, from our own page: a form on another site cannot send JSON with the cookie
+        if (req.method !== "POST" || !String(req.headers["content-type"]).startsWith("application/json")) return send(res, 400, { error: "POST JSON" });
+        const origin = req.headers.origin;
+        if (origin && new URL(origin).host !== req.headers.host) return send(res, 403, { error: "wrong origin" });
+        const j = JSON.parse(await body(req));
+        const side = j.side === "sell" ? "sell" : j.side === "buy" ? "buy" : null;
+        const mint = String(j.mint ?? "").trim();
+        if (!side || !isAddress(mint)) return send(res, 400, { error: "bad trade" });
+        if (url.pathname === "/api/trade") return send(res, 200, await trader.trade(user, side, mint, Number(j.amount)));
+        try {
+          const { jup, ...q } = await trader.quote(user, side, mint, Number(j.amount));
+          return send(res, 200, q);
+        } catch (e: any) {
+          return send(res, 400, { error: e.message });
+        }
       }
       case "/api/wallets": {
         const wallets = await Promise.all(engine.walletsOf(user).map(async (w) => ({ ...w, tokens: await Promise.all(w.tokens.map(named)) })));

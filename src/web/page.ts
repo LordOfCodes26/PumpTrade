@@ -84,6 +84,14 @@ h2{font-size:14px;font-weight:650;margin:0;letter-spacing:.1px}
 .copy{border:0;background:none;color:var(--faint);cursor:pointer;padding:0 2px;font-size:12px}.copy:hover{color:var(--ink)}
 .m .k{font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.5px;font-weight:600}.m .v{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
 .acts{display:flex;gap:6px;justify-content:flex-end;align-items:center}
+.tradeset{border:1px solid var(--line2);border-radius:12px;padding:14px}
+.switch{display:inline-flex!important;margin:0 0 0 auto!important;cursor:pointer;position:relative}.switch input{position:absolute;opacity:0;width:0;height:0}
+.switch i{width:44px;height:24px;border-radius:12px;background:var(--line2);position:relative;transition:background .15s}
+.switch i:after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:left .15s}
+.switch input:checked+i{background:var(--up)}.switch input:checked+i:after{left:23px}.switch input:disabled+i{opacity:.4;cursor:not-allowed}
+.switch input:focus-visible+i{outline:2px solid var(--accent);outline-offset:2px}
+.tq{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:14px 0;font-size:14px}.tq .k{color:var(--mute)}
+.buyrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:14px}.buyrow input{width:110px}
 .sig{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;padding-top:8px;border-top:1px dashed var(--line)}
 @media (max-width:820px){.pos{grid-template-columns:repeat(2,minmax(0,1fr))}.tok{grid-column:1/-1}.acts{grid-column:1/-1;justify-content:stretch}.acts .sell{flex:1}}
 .dust{margin-top:12px;font-size:12px;color:var(--mute)}
@@ -116,7 +124,7 @@ label{display:grid;gap:6px;font-weight:600}label span{font-weight:400;color:var(
 .note{display:flex;gap:10px;padding:12px 14px;border-radius:12px;background:var(--accent-bg);color:var(--ink);font-size:13px}
 #toast{position:fixed;right:16px;bottom:16px;left:16px;display:grid;gap:8px;justify-items:end;z-index:20;pointer-events:none}
 #toast div{pointer-events:auto;max-width:420px;width:100%;background:var(--card);border:1px solid var(--line2);border-left:4px solid var(--down);color:var(--ink);border-radius:12px;padding:12px 14px;box-shadow:0 12px 40px #00000073;cursor:pointer;animation:in .25s ease-out}
-#toast div.warn{border-left-color:var(--warn)}#toast small{display:block;color:var(--mute)}
+#toast div.warn{border-left-color:var(--warn)}#toast div.ok{border-left-color:var(--up)}#toast small{display:block;color:var(--mute)}
 @keyframes in{from{transform:translateY(12px);opacity:0}to{transform:none;opacity:1}}
 dialog{width:min(760px,calc(100vw - 32px));max-height:calc(100vh - 48px);overflow:auto;background:var(--card);color:var(--ink);border:1px solid var(--line2);border-radius:16px;padding:18px 20px 20px;box-shadow:0 24px 80px #0000008c}
 dialog::backdrop{background:#05070bb3;backdrop-filter:blur(2px)}
@@ -157,7 +165,7 @@ details{margin-top:10px}summary{cursor:pointer;color:var(--accent);font-size:13p
   </div>
   <div class="layout">
     <div class="card"><div class="head"><h2>Positions</h2><span id="posinfo" class="mute" style="font-size:12px"></span></div>
-      <div class="faint" style="font-size:12px;margin-top:-6px">"Sell" opens the token on GMGN, where you sell with your copy-trade wallet. This site never trades by itself.</div>
+      <div class="faint" style="font-size:12px;margin-top:-6px" id="posnote"></div>
       <div id="pos"></div></div>
     <div class="card side"><div class="head"><h2>Alerts</h2><span class="mute" id="acount" style="font-size:12px"></span></div>
       <div class="feed" id="alerts"><div class="empty" style="padding:20px 0"><b>No alerts yet</b>You get one when a wallet you copy sells, the dev sells, or a token you hold is dumped.</div></div></div>
@@ -174,8 +182,15 @@ details{margin-top:10px}summary{cursor:pointer;color:var(--accent);font-size:13p
   <label>Telegram chat id <span>Optional. Alerts also go to Telegram: open the PumpBot Telegram bot, press Start, and get your id from @userinfobot.</span><input id="s-t" inputmode="numeric" style="max-width:260px"></label>
   <label>GMGN API key <span>Optional, your own key. Shows each copied wallet's profit and win rate from GMGN. <a id="g-new" href="https://gmgn.ai/ai" target="_blank" rel="noopener">Create a key on GMGN ↗</a> (log in, keep "Enable Trading" off, copy the key here). Saved on the server and never shown again.</span>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><input id="s-g" type="password" autocomplete="off" spellcheck="false" style="max-width:360px;font-weight:400"><button type="button" id="g-rm" class="btn ghost sm hidden">Remove key</button></div></label>
-  <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><button class="btn primary">Save settings</button><span id="setmsg"></span></div>
-  <div class="note"><span>🔒</span><span>This site is read-only. It only needs public addresses and can never move your funds.</span></div></form></div></section>
+  <div class="tradeset"><div style="display:flex;align-items:center;gap:10px"><b>Trading</b> <span id="k-st" class="pill"></span>
+    <label class="switch" title="Turn trading on or off"><input type="checkbox" id="k-on"><i></i></label></div>
+    <div class="faint" style="font-size:12px;margin:4px 0 10px">Buy and sell from this site with one of your wallets. The server keeps its private key and signs each trade you confirm. Anyone who gets into this server or your login could spend this wallet, so keep only trading money in it.</div>
+    <label>Private key of the trading wallet <span>From Phantom (Settings → Manage accounts → Show private key) or GMGN (Wallet → Export private key). Its address must be in My wallets. Saved on the server, never shown again.</span>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><input id="s-k" type="password" autocomplete="off" spellcheck="false" style="max-width:420px;font-weight:400"><button type="button" id="k-rm" class="btn ghost sm hidden">Remove key</button></div></label>
+    <div style="display:flex;gap:16px;flex-wrap:wrap">
+      <label>Max SOL per buy <span>The site refuses bigger buys.</span><input id="s-mb" type="number" min="0.001" max="10" step="0.001" style="max-width:140px"></label>
+      <label>Slippage % <span>pump.fun moves fast: 15–25% is usual.</span><input id="s-sl" type="number" min="1" max="50" step="1" style="max-width:140px"></label></div></div>
+  <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><button class="btn primary">Save settings</button><span id="setmsg"></span></div></form></div></section>
 </main><div id="toast"></div>
 <dialog id="dlg"><div class="dh"><b id="dlgt">Token check</b><button class="btn ghost sm" data-close title="Close">✕</button></div><div id="dlgb"></div></dialog>
 <script>
@@ -195,6 +210,11 @@ const solUsd = (x) => me && me.solUsd && x != null ? "≈ $" + (x * me.solUsd).t
 const tokUrl = (mint) => me.links[0].url.replace("{mint}", mint);
 const ext = (href, label, c) => '<a class="' + c + '" target="_blank" rel="noopener noreferrer" href="' + esc(href) + '">' + label + "</a>";
 const sellBtns = (mint) => me.links.map((l, i) => ext(l.url.replace("{mint}", mint), i === 0 ? "Sell on " + esc(l.label) + " ↗" : esc(l.label), i === 0 ? "btn sell" : "btn sm")).join("");
+// trading from the site: only when the user stored a key, and only for that wallet
+const canTrade = (wallet) => me.trade.wallet && me.trade.enabled && (!wallet || wallet === me.trade.wallet);
+const sellNow = (mint, label) => '<button class="btn sell" data-sell="' + esc(mint) + '" data-pct="100">' + (label || "Sell 100%") + "</button>" +
+  '<button class="btn sm" data-sell="' + esc(mint) + '" data-pct="50">50%</button><button class="btn sm" data-sell="' + esc(mint) + '" data-pct="25">25%</button>';
+const buyRow = (mint) => canTrade() ? '<div class="buyrow"><input class="buyamt" type="number" min="0.001" step="0.01" value="' + Math.min(0.05, me.trade.maxBuySol) + '"> <span class="mute">SOL</span><button class="btn primary" data-buy="' + esc(mint) + '">Buy</button>' + sellNow(mint, "Sell all") + "</div>" : "";
 const pills = (sigs) => sigs.map((s) => '<span class="pill ' + s.level + '">' + esc(s.text) + "</span>").join("");
 // token avatar: initials on a color from the mint
 const ava = (sym, mint) => { let h = 0; for (const c of mint) h = (h * 31 + c.charCodeAt(0)) % 360; return '<div class="ava" style="background:linear-gradient(135deg,hsl(' + h + ' 65% 50%),hsl(' + ((h + 40) % 360) + ' 70% 40%))">' + esc((sym || "?").replace(/[^\\p{L}\\p{N}]/gu, "").slice(0, 2).toUpperCase() || "?") + "</div>"; };
@@ -220,6 +240,9 @@ document.addEventListener("click", (e) => {
   const g = e.target.closest("[data-go]"); if (g) { e.preventDefault(); if ($("#dlg").open) $("#dlg").close(); show(g.dataset.go); return; }
   const k = e.target.closest("[data-check]"); if (k) { $("#dlgt").textContent = "Token check"; $("#dlg").showModal(); check(k.dataset.check, $("#dlgb")); return; }
   const bw = e.target.closest("[data-big]"); if (bw) { $("#dlgt").textContent = "Big wallets in this token"; $("#dlg").showModal(); bigWallets(bw.dataset.big); return; }
+  const sb = e.target.closest("[data-sell]"); if (sb) { openTrade("sell", sb.dataset.sell, +sb.dataset.pct); return; }
+  const bb = e.target.closest("[data-buy]"); if (bb) { openTrade("buy", bb.dataset.buy, +bb.parentNode.querySelector(".buyamt").value); return; }
+  const ok = e.target.closest("[data-confirm]"); if (ok) { runTrade(ok); return; }
   if (e.target.closest("[data-close]")) { $("#dlg").close(); return; }
   if (e.target.id === "dlg") { // the backdrop counts as the dialog itself: close only outside its box
     const r = e.target.getBoundingClientRect();
@@ -318,8 +341,10 @@ async function positions() {
   const tracked = live.filter((p) => p.pnlSol != null);
   const pnl = tracked.reduce((a, p) => a + p.pnlSol, 0);
   const hot = live.filter((p) => rank(p) === 2).length;
-  $("#k-val").textContent = d.wallets.length ? sol(total) + " SOL" : "—";
-  $("#k-usd").textContent = solUsd(total) || " ";
+  // your wallets' own SOL plus the tokens in them
+  const cash = d.wallets.reduce((a, w) => a + (w.sol || 0), 0), cashKnown = d.wallets.some((w) => w.sol != null);
+  $("#k-val").textContent = d.wallets.length ? sol(total + cash) + " SOL" : "—";
+  $("#k-usd").textContent = cashKnown ? sol(cash) + " SOL + " + sol(total) + " in tokens" + (solUsd(total + cash) ? " · " + solUsd(total + cash) : "") : solUsd(total) || " ";
   $("#k-pnl").innerHTML = tracked.length ? '<span class="' + cls(pnl) + '">' + sgn(pnl) + " SOL</span>" : "—";
   $("#k-pnls").textContent = tracked.length ? tracked.length + " of " + live.length + " positions tracked" : "for buys the site saw";
   $("#k-n").textContent = d.wallets.length ? live.length : "—";
@@ -338,7 +363,7 @@ async function positions() {
       '<div class="m"><div class="k">P&amp;L</div><div class="v ' + cls(p.pnlSol) + '">' + (p.pnlSol == null ? '<span class="faint" title="Bought before the site saw it">—</span>' : sgn(p.pnlPct, 0) + "%") + "</div></div>" +
       '<div class="m"><div class="k">Mcap · 5m</div><div class="v">' + usd(p.mcap) + (s && s.change5m != null ? ' <span class="' + cls(s.change5m) + '">' + sgn(s.change5m * 100, 0) + "%</span>" : "") + "</div></div>" +
       '<div class="m"><div class="k">Flow 60s</div><div class="v ' + (s ? cls(s.net60s) : "") + '">' + (s ? sgn(s.net60s, 2) : "—") + "</div></div>" +
-      '<div class="acts">' + ext(tokUrl(p.mint), "Sell on " + esc(me.links[0].label) + " ↗", "btn sell") + "</div>" +
+      '<div class="acts">' + (canTrade(p.wallet) ? sellNow(p.mint) : ext(tokUrl(p.mint), "Sell on " + esc(me.links[0].label) + " ↗", "btn sell")) + "</div>" +
       cmpLine(p) +
       '<div class="sig">' + (p.signals.length ? pills(p.signals) : '<span class="pill ok">no sell signals</span>') + extra +
         '<span style="margin-left:auto;display:flex;gap:4px">' + me.links.slice(1).map((l) => ext(l.url.replace("{mint}", p.mint), esc(l.label), "btn ghost sm")).join("") + "</span></div></div>";
@@ -473,7 +498,7 @@ async function check(mint, el = $("#chk")) {
   const d = await api("/api/token?mint=" + encodeURIComponent(mint));
   if (d.error) { el.innerHTML = '<div class="verdict high">' + esc(d.error) + "</div>"; return; }
   const title = '<div class="tok" style="margin-top:16px">' + ava(d.symbol, d.mint) + '<div class="t"><b>' + esc(d.symbol || short(d.mint)) + '</b><div class="sub">' + esc(d.name) + " · <span class=mono>" + short(d.mint) + "</span> " + copyBtn(d.mint) + "</div></div></div>";
-  if (d.unknown) { el.innerHTML = title + '<div class="verdict warn">No trades seen in the last 24 hours. If it migrated, check again in a minute: its pool is followed now.</div><div style="display:flex;gap:8px;flex-wrap:wrap">' + sellBtns(d.mint) + "</div>"; return; }
+  if (d.unknown) { el.innerHTML = title + '<div class="verdict warn">No trades seen in the last 24 hours. If it migrated, check again in a minute: its pool is followed now.</div><div style="display:flex;gap:8px;flex-wrap:wrap">' + sellBtns(d.mint) + "</div>" + buyRow(d.mint); return; }
   const s = d.summary, lv = level(d.signals);
   const verdict = lv === "hot" ? '<div class="verdict high">⚠ High risk: ' + esc(d.signals.filter((x) => x.level === "high").map((x) => x.text).join(", ")) + "</div>"
     : lv ? '<div class="verdict warn">Caution: ' + esc(d.signals.map((x) => x.text).join(", ")) + "</div>" : '<div class="verdict ok">✓ No warning signs right now</div>';
@@ -487,7 +512,7 @@ async function check(mint, el = $("#chk")) {
     st("Bundles", s.bundle ? s.bundle.wallets + " · " + s.bundle.launchPct.toFixed(0) + "% → " + s.bundle.holdPct.toFixed(0) + "%" : '<span class="faint">launch not seen</span>') +
     st("Smart wallets", s.smart.holding + " hold · " + s.smart.sold1h + " sold") + st("Age", s.ageMs == null ? "—" : dur(s.ageMs / 1000)) +
     st("Dump risk 5m", s.dumpRisk == null ? '<span class="faint">only for new curve tokens</span>' : '<span class="' + (s.dumpRisk >= 0.25 ? "down" : "") + '">' + Math.round(s.dumpRisk * 100) + "%</span> <span class=faint>(usual 5%)</span>") + "</div>" +
-    '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">' + sellBtns(d.mint) + "</div>";
+    buyRow(d.mint) + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">' + sellBtns(d.mint) + "</div>";
 }
 $("#checkf").onsubmit = (e) => { e.preventDefault(); const m = $("#mint").value.trim(); if (m) check(m); };
 
@@ -510,6 +535,39 @@ async function bot() {
     '<div class="card"><div class="head"><h2>Last closed trades</h2></div><div class="scroll"><table><thead><tr><th>When</th><th>Strategy</th><th>Token</th><th class="r">P&amp;L SOL</th><th class="r">%</th><th>Exit</th></tr></thead><tbody>' + tr + "</tbody></table></div></div>";
 }
 
+// step 1: a fresh quote to confirm; step 2: the server quotes again, signs and sends
+let pending = null;
+async function openTrade(side, mint, amount) {
+  pending = { side, mint, amount };
+  $("#dlgt").textContent = side === "buy" ? "Confirm buy" : "Confirm sell";
+  if (!$("#dlg").open) $("#dlg").showModal();
+  const el = $("#dlgb");
+  el.innerHTML = '<div class="empty">Getting a price…</div>';
+  const q = await api("/api/quote", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(pending) });
+  if (q.error) { el.innerHTML = '<div class="verdict high" style="margin-top:14px">' + esc(q.error) + "</div>"; return; }
+  const tok = (raw) => fmtK(Number(raw) / 1e6);
+  const row = (k, v) => '<div class="k">' + k + "</div><div>" + v + "</div>";
+  const what = side === "buy" ? row("You pay", "<b>" + sol(Number(q.inAmount) / 1e9, 4) + " SOL</b> " + solUsd(Number(q.inAmount) / 1e9)) + row("You get", "~" + tok(q.outAmount) + " tokens (at least " + tok(q.minOut) + ")")
+    : row("You sell", "<b>" + amount + "%</b> · " + tok(q.inAmount) + " tokens") + row("You get", "<b>~" + sol(Number(q.outAmount) / 1e9, 4) + " SOL</b> " + solUsd(Number(q.outAmount) / 1e9) + " (at least " + sol(Number(q.minOut) / 1e9, 4) + ")");
+  el.innerHTML = '<div class="mono faint" style="margin-top:12px;font-size:12px;overflow-wrap:anywhere">' + esc(mint) + "</div>" +
+    '<div class="tq">' + what + row("Price impact", (q.impactPct >= 5 ? '<span class="down">' : "<span>") + q.impactPct.toFixed(1) + "%</span>") + row("Route", esc(q.route || "—")) +
+    row("Slippage", me.trade.slippagePct + "%") + row("Wallet", short(me.trade.wallet)) + "</div>" +
+    '<div class="faint" style="font-size:12px">The price is checked again when you confirm. Network fee up to ~0.001 SOL.</div>' +
+    '<div style="display:flex;gap:8px;margin-top:14px"><button class="btn ' + (side === "buy" ? "primary" : "sell") + '" data-confirm style="flex:1">' + (side === "buy" ? "Buy now" : "Sell now") + '</button><button class="btn" data-close>Cancel</button></div>';
+}
+async function runTrade(btn) {
+  if (!pending) return;
+  btn.disabled = true; btn.textContent = "Sending…";
+  const p = pending; pending = null;
+  const r = await api("/api/trade", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(p) }).catch((e) => ({ error: e.message }));
+  const link = r.signature ? ' <a target="_blank" rel="noopener noreferrer" href="https://solscan.io/tx/' + esc(r.signature) + '">View on Solscan ↗</a>' : "";
+  $("#dlgb").innerHTML = r.ok
+    ? '<div class="verdict ok" style="margin-top:14px">✓ ' + (p.side === "buy" ? "Bought for " + sol(r.sol, 4) + " SOL" : "Sold for ~" + sol(r.sol, 4) + " SOL") + "." + link + "</div>"
+    : '<div class="verdict high" style="margin-top:14px">' + esc(r.error || "Trade failed") + "." + link + "</div>";
+  toast({ level: r.ok ? "ok" : "high", symbol: p.side === "buy" ? "Buy" : "Sell", text: r.ok ? "confirmed" : r.error || "failed" });
+  tick();
+}
+
 function fillSettings() {
   $("#s-w").value = me.settings.wallets.join("\\n");
   $("#s-c").value = me.settings.copied.join("\\n");
@@ -518,15 +576,28 @@ function fillSettings() {
   $("#s-g").placeholder = me.gmgn.set ? "Key " + me.gmgn.hint + " saved. Paste a new one to replace it" : "Paste your GMGN API key";
   $("#g-rm").classList.toggle("hidden", !me.gmgn.set);
   $("#g-new").href = me.gmgn.createUrl;
+  $("#s-k").value = "";
+  $("#s-k").placeholder = me.trade.wallet ? "Key for " + short(me.trade.wallet) + " saved. Paste a new one to replace it" : "Paste the private key";
+  $("#k-rm").classList.toggle("hidden", !me.trade.wallet);
+  const on = !!me.trade.wallet && me.trade.enabled;
+  $("#k-st").className = "pill " + (on ? "ok" : me.trade.wallet ? "warn" : "");
+  $("#k-st").textContent = on ? "on · " + short(me.trade.wallet) : me.trade.wallet ? "off · key saved" : "off · no key";
+  $("#k-on").checked = on;
+  $("#k-on").disabled = !me.trade.wallet;
+  $("#s-mb").value = me.trade.maxBuySol;
+  $("#s-sl").value = me.trade.slippagePct;
+  $("#posnote").textContent = on ? "Sell buttons trade right here with " + short(me.trade.wallet) + ", after you confirm." : "“Sell” opens the token on GMGN. " + (me.trade.wallet ? "Trading on this site is turned off in Settings." : "To sell from this site, add your trading wallet’s key in Settings.");
 }
 async function saveSettings(extra) {
   $("#setmsg").innerHTML = '<span class="mute">Saving…</span>';
-  const r = await api("/api/settings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Object.assign({ wallets: $("#s-w").value, copied: $("#s-c").value, tgChatId: $("#s-t").value, gmgnKey: $("#s-g").value }, extra)) });
+  const r = await api("/api/settings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Object.assign({ wallets: $("#s-w").value, copied: $("#s-c").value, tgChatId: $("#s-t").value, gmgnKey: $("#s-g").value, tradeKey: $("#s-k").value, maxBuySol: +$("#s-mb").value, slippagePct: +$("#s-sl").value }, extra)) });
   if (r.error) { $("#setmsg").innerHTML = '<span class="pill high">' + esc(r.error) + "</span>"; return; }
-  me.settings = r.settings; me.gmgn = r.gmgn; fillSettings();
+  me.settings = r.settings; me.gmgn = r.gmgn; me.trade = r.trade; fillSettings();
   $("#setmsg").innerHTML = r.warning ? '<span class="pill warn">' + esc(r.warning) + "</span>" : '<span class="pill ok">Saved. Balances load within a minute.</span>';
 }
 $("#g-rm").onclick = () => { if (confirm("Remove your GMGN API key from this site?")) saveSettings({ gmgnKey: "", gmgnRemove: true }); };
+$("#k-on").onchange = () => saveSettings({ tradeEnabled: $("#k-on").checked });
+$("#k-rm").onclick = () => { if (confirm("Remove the trading key from this site? Trading turns off.")) saveSettings({ tradeKey: "", tradeRemove: true }); };
 $("#setf").onsubmit = (e) => { e.preventDefault(); saveSettings({}); };
 
 let busy = false, again = false;
