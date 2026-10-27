@@ -75,7 +75,7 @@ h2{font-size:14px;font-weight:650;margin:0;letter-spacing:.1px}
 @media (max-width:1050px){.layout{grid-template-columns:1fr}}
 .side{position:sticky;top:76px;max-height:calc(100vh - 96px);display:flex;flex-direction:column}
 @media (max-width:1050px){.side{position:static;max-height:none}}
-.pos{position:relative;display:grid;grid-template-columns:minmax(170px,1.4fr) repeat(4,minmax(78px,1fr)) auto;gap:12px;align-items:center;padding:14px 14px 12px 18px;border:1px solid var(--line);border-radius:12px;background:var(--card2);margin-top:10px;overflow:hidden}
+.pos{position:relative;display:grid;grid-template-columns:minmax(150px,1.5fr) minmax(80px,.8fr) minmax(80px,.8fr) minmax(130px,1.3fr) auto;gap:12px;align-items:center;padding:14px 14px 12px 18px;border:1px solid var(--line);border-radius:12px;background:var(--card2);margin-top:10px;overflow:hidden}
 .pos::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--up)}
 .pos.warn::before{background:var(--warn)}.pos.hot::before{background:var(--down)}.pos.hot{border-color:color-mix(in srgb,var(--down) 45%,var(--line))}
 .tok{display:flex;gap:10px;align-items:center;min-width:0}
@@ -96,7 +96,10 @@ label.chk{display:flex!important;gap:8px;align-items:center;font-weight:500}labe
 .tq{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:14px 0;font-size:14px}.tq .k{color:var(--mute)}
 .buyrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:14px}.buyrow input{width:110px}
 .sig{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;padding-top:8px;border-top:1px dashed var(--line)}
-@media (max-width:820px){.pos{grid-template-columns:repeat(2,minmax(0,1fr))}.tok{grid-column:1/-1}.acts{grid-column:1/-1;justify-content:stretch}.acts .sell{flex:1}}
+@media (max-width:820px){.pos{grid-template-columns:repeat(2,minmax(0,1fr))}.tok,.pos .st{grid-column:1/-1}.acts{grid-column:1/-1;justify-content:stretch}.acts .sell{flex:1}}
+.pos .st .pill{margin:0}.pos .pnlv{font-size:16px}.pos .pnlv small{font-size:12px;font-weight:500;margin-left:4px;opacity:.85}
+.pos>details{grid-column:1/-1;margin:0;border-top:1px dashed var(--line)}.pos>details summary{padding:6px 2px 0;font-size:12px;color:var(--mute)}
+.pos .more{display:grid;gap:8px;padding:8px 0 2px;font-size:12.5px;color:var(--mute)}.pos .more b{color:var(--ink);font-weight:600}.pos .more .cmp{gap:6px 18px}
 .dust{margin-top:12px;font-size:12px;color:var(--mute)}
 .empty{text-align:center;padding:34px 16px;color:var(--mute)}.empty b{display:block;color:var(--ink);font-size:15px;margin-bottom:4px}
 .feed{overflow-y:auto;margin:0 -18px -16px;padding:0 18px 12px}
@@ -123,6 +126,9 @@ tbody tr:hover td{background:var(--card2)}td.r,th.r{text-align:right}
 .stat.bal .ch{font-size:12.5px;font-weight:600;margin-top:1px}.spark{flex:1 1 80px;min-width:60px;max-width:220px;height:40px}
 @media (max-width:520px){.stat.bal{grid-column:1/-1}}
 .form{display:grid;gap:18px;max-width:680px}
+.sets{display:grid;gap:16px;max-width:780px}.sets h2{margin:0}.pair{display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start}@media (max-width:560px){.pair{grid-template-columns:1fr}}
+.swrow{display:flex;align-items:center;gap:10px;padding:12px 0;border-top:1px solid var(--line)}.swrow>div{display:grid;gap:2px;flex:1;min-width:0}.swrow>div span{font-size:12.5px;color:var(--mute)}.swrow .pill{margin:0}.swrow .switch{margin:0!important}
+.setfold{margin:0}.setfold>summary{padding:2px}.savebar{position:sticky;bottom:0;z-index:5;display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:12px 18px;border:1px solid var(--line);border-radius:14px;background:var(--card);box-shadow:var(--shadow)}
 label{display:grid;gap:6px;font-weight:600}label span{font-weight:400;color:var(--mute);font-size:12.5px}
 .note{display:flex;gap:10px;padding:12px 14px;border-radius:12px;background:var(--accent-bg);color:var(--ink);font-size:13px}
 #toast{position:fixed;right:16px;bottom:16px;left:16px;display:grid;gap:8px;justify-items:end;z-index:20;pointer-events:none}
@@ -179,38 +185,36 @@ details{margin-top:10px}summary{cursor:pointer;color:var(--accent);font-size:13p
   <form id="checkf" class="search"><input id="mint" placeholder="Paste a token address (mint)" autocomplete="off"><button class="btn primary">Check</button></form>
   <div id="chk"></div></div></section>
 <section id="t-bot" class="hidden"><div id="botv"></div></section>
-<section id="t-settings" class="hidden"><div class="card"><div class="head"><h2>Settings</h2></div><form id="setf" class="form">
-  <label>My wallets <span>Your copy-trade wallet address(es), one per line. Public address only.</span><textarea id="s-w" spellcheck="false"></textarea></label>
-  <label>Wallets I copy <span>The wallets your copy trade follows. You get an alert when one of them sells a token you hold.</span><textarea id="s-c" spellcheck="false"></textarea></label>
-  <label>Telegram chat id <span>Optional. Alerts also go to Telegram: open the PumpBot Telegram bot, press Start, and get your id from @userinfobot.</span><input id="s-t" inputmode="numeric" style="max-width:260px"></label>
-  <label>GMGN API key <span>Optional, your own key. Shows each copied wallet's profit and win rate from GMGN. <a id="g-new" href="https://gmgn.ai/ai" target="_blank" rel="noopener">Create a key on GMGN ↗</a> (log in, keep "Enable Trading" off, copy the key here). Saved on the server and never shown again.</span>
-    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><input id="s-g" type="password" autocomplete="off" spellcheck="false" style="max-width:360px;font-weight:400"><button type="button" id="g-rm" class="btn ghost sm hidden">Remove key</button></div></label>
-  <div class="tradeset"><div style="display:flex;align-items:center;gap:10px"><b>Trading</b> <span id="k-st" class="pill"></span>
-    <label class="switch" title="Turn trading on or off"><input type="checkbox" id="k-on"><i></i></label></div>
-    <div class="faint" style="font-size:12px;margin:4px 0 10px">Buy and sell from this site with one of your wallets. The server keeps its private key and signs each trade you confirm. Anyone who gets into this server or your login could spend this wallet, so keep only trading money in it.</div>
-    <label>Private key of the trading wallet <span>From Phantom (Settings → Manage accounts → Show private key) or GMGN (Wallet → Export private key). Its address must be in My wallets. Saved on the server, never shown again.</span>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><input id="s-k" type="password" autocomplete="off" spellcheck="false" style="max-width:420px;font-weight:400"><button type="button" id="k-rm" class="btn ghost sm hidden">Remove key</button></div></label>
-    <div style="display:flex;gap:16px;flex-wrap:wrap">
-      <label>Max SOL per buy <span>The site refuses bigger buys.</span><input id="s-mb" type="number" min="0.001" max="10" step="0.001" style="max-width:140px"></label>
-      <label>Slippage % <span>pump.fun moves fast: 15–25% is usual.</span><input id="s-sl" type="number" min="1" max="50" step="1" style="max-width:140px"></label></div>
-    <label>Fast sending (Helius Sender) <span>pump.fun buys also go out on Helius’s fast routes, for a tip on top of each buy. Lands sooner, costs more.</span>
-      <select id="s-tip" style="max-width:360px"><option value="0">Off</option><option value="0.0002">On · tip 0.0002 SOL (fewer routes)</option><option value="0.001">On · tip 0.001 SOL (every route, fastest)</option></select></label>
-    <div class="autoset"><div style="display:flex;align-items:center;gap:10px"><b>Auto-buy</b> <span id="a-st" class="pill"></span>
-      <label class="switch" title="Turn auto-buy on or off"><input type="checkbox" id="a-on"><i></i></label></div>
-      <div class="faint" style="font-size:12px;margin:4px 0 10px">When a wallet you copy buys a token, this site buys it too, once per token, with the wallet above. Turn GMGN’s copy trade off, or both will buy.</div>
-      <div style="display:flex;gap:16px;flex-wrap:wrap">
-        <label>SOL per auto-buy <span>At most your max per buy.</span><input id="a-sol" type="number" min="0.001" step="0.001" style="max-width:140px"></label>
-        <label>Daily cap (SOL) <span>Stops auto-buying for the day.</span><input id="a-cap" type="number" min="0.01" step="0.01" style="max-width:140px"></label></div>
-      <label class="chk"><input type="checkbox" id="a-risk"> Skip high-risk tokens <span>(dev sold out, dumping, high dump risk)</span></label>
-      <label class="chk"><input type="checkbox" id="a-follow"> Sell when a copied wallet sells <span>(the same part of your bag; all of it when they sell 90% or more; sells under 10% are skipped. Works for any token you hold, even with auto-buy off.)</span></label>
-      <div class="faint" style="font-size:12px" id="a-today"></div></div></div>
-  <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><button class="btn primary">Save settings</button><span id="setmsg"></span></div></form></div>
-<div class="card" style="margin-top:16px"><div class="head"><h2>Change password</h2></div><form id="pwf" class="form">
+<section id="t-settings" class="hidden"><form id="setf" class="sets">
+<div class="card"><div class="head"><h2>Copy trading</h2><span id="a-today" class="mute" style="font-size:12px"></span></div>
+  <div class="faint" style="font-size:12.5px;margin:-4px 0 6px">Copies the wallets under “Wallets I copy”, using your trading wallet. Turn GMGN’s copy trade off, or both will trade.</div>
+  <div class="swrow"><div><b>Auto-buy</b><span>Buy when a copied wallet buys a new token</span></div><span id="a-st" class="pill"></span><label class="switch" title="Turn auto-buy on or off"><input type="checkbox" id="a-on"><i></i></label></div>
+  <div class="swrow"><div><b>Auto-sell</b><span>When a copied wallet sells, sell the same part of yours (all of it at 90%+; under 10% is skipped)</span></div><span id="f-st" class="pill"></span><label class="switch" title="Turn auto-sell on or off"><input type="checkbox" id="a-follow"><i></i></label></div>
+  <div class="form" style="margin-top:14px"><div class="pair">
+    <label>SOL per buy <span>Each auto-buy</span><input id="a-sol" type="number" min="0.001" step="0.001"></label>
+    <label>Daily limit (SOL) <span>No more auto-buys after this</span><input id="a-cap" type="number" min="0.01" step="0.01"></label></div>
+    <label class="chk"><input type="checkbox" id="a-risk"> Skip risky tokens <span>(dev sold out, dumping, high dump risk)</span></label></div></div>
+<div class="card"><div class="head"><h2>Wallets</h2></div><div class="form">
+  <label>My wallets <span>Public addresses, one per line</span><textarea id="s-w" rows="2" spellcheck="false"></textarea></label>
+  <label>Wallets I copy <span>One per line</span><textarea id="s-c" rows="2" spellcheck="false"></textarea></label></div></div>
+<div class="card"><div class="head"><h2>Trading wallet</h2><span style="display:flex;gap:10px;align-items:center"><span id="k-st" class="pill"></span><label class="switch" title="Turn trading on or off"><input type="checkbox" id="k-on"><i></i></label></span></div><div class="form">
+  <label>Private key <span>Must belong to one of “My wallets”. Kept on the server, never shown again. Keep only trading money in this wallet.</span>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><input id="s-k" type="password" autocomplete="off" spellcheck="false" style="max-width:420px;font-weight:400"><button type="button" id="k-rm" class="btn ghost sm hidden">Remove key</button></div></label>
+  <label>Max SOL per trade <span>Bigger buys are refused</span><input id="s-mb" type="number" min="0.001" max="10" step="0.001" style="max-width:160px"></label></div></div>
+<div class="card"><div class="head"><h2>Telegram alerts</h2></div><div class="form">
+  <label>Chat id <span>Optional. Get the number from @userinfobot, then press Start in the PumpBot bot.</span><input id="s-t" inputmode="numeric" style="max-width:260px"></label></div></div>
+<div class="card"><details class="setfold"><summary>Advanced: slippage, fast sending, GMGN key</summary><div class="form" style="margin-top:8px"><div class="pair">
+    <label>Slippage % <span>15–25% is usual on pump.fun</span><input id="s-sl" type="number" min="1" max="50" step="1"></label>
+    <label>Fast sending <span>Helius Sender tip per trade</span><select id="s-tip"><option value="0">Off</option><option value="0.0002">Tip 0.0002 SOL</option><option value="0.001">Tip 0.001 SOL (fastest)</option></select></label></div>
+  <label>GMGN API key <span>Optional: shows copied wallets’ profit and win rate. <a id="g-new" href="https://gmgn.ai/ai" target="_blank" rel="noopener">Create one ↗</a> with “Enable Trading” off.</span>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><input id="s-g" type="password" autocomplete="off" spellcheck="false" style="max-width:360px;font-weight:400"><button type="button" id="g-rm" class="btn ghost sm hidden">Remove key</button></div></label></div></details></div>
+<div class="savebar"><button class="btn primary">Save settings</button><span id="setmsg"></span></div></form>
+<div class="card" style="margin-top:16px"><details class="setfold"><summary>Change password</summary><form id="pwf" class="form" style="margin-top:8px">
   <label>Current password<input id="pw-c" type="password" autocomplete="current-password" style="max-width:360px"></label>
-  <label>New password <span>At least 10 characters. Use a long one you use nowhere else: this login can trade.</span><input id="pw-n" type="password" autocomplete="new-password" minlength="10" style="max-width:360px"></label>
+  <label>New password <span>At least 10 characters, used nowhere else: this login can trade</span><input id="pw-n" type="password" autocomplete="new-password" minlength="10" style="max-width:360px"></label>
   <label>Repeat new password<input id="pw-r" type="password" autocomplete="new-password" style="max-width:360px"></label>
   <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><button class="btn primary">Change password</button><span id="pwmsg"></span></div>
-  <div class="faint" style="font-size:12px">Other devices logged in as you are logged out. This device stays logged in.</div></form></div></section>
+  <div class="faint" style="font-size:12px">Your other devices get logged out.</div></form></details></div></section>
 </main><div id="toast"></div>
 <dialog id="dlg"><div class="dh"><b id="dlgt">Token check</b><button class="btn ghost sm" data-close title="Close">✕</button></div><div id="dlgb"></div></dialog>
 <script>
@@ -234,6 +238,7 @@ const sellBtns = (mint) => me.links.map((l, i) => ext(l.url.replace("{mint}", mi
 const canTrade = (wallet) => me.trade.wallet && me.trade.enabled && (!wallet || wallet === me.trade.wallet);
 const sellNow = (mint, label) => '<button class="btn sell" data-sell="' + esc(mint) + '" data-pct="100">' + (label || "Sell 100%") + "</button>" +
   '<button class="btn sm" data-sell="' + esc(mint) + '" data-pct="50">50%</button><button class="btn sm" data-sell="' + esc(mint) + '" data-pct="25">25%</button>';
+const sellPos = (mint) => '<button class="btn sell" data-sell="' + esc(mint) + '" data-pct="100">Sell</button><button class="btn sm" data-sell="' + esc(mint) + '" data-pct="50" title="Sell half">½</button>';
 const buyRow = (mint) => canTrade() ? '<div class="buyrow"><input class="buyamt" type="number" min="0.001" step="0.01" value="' + Math.min(0.05, me.trade.maxBuySol) + '"> <span class="mute">SOL</span><button class="btn primary" data-buy="' + esc(mint) + '">Buy</button>' + sellNow(mint, "Sell all") + "</div>" : "";
 const pills = (sigs) => sigs.map((s) => '<span class="pill ' + s.level + '">' + esc(s.text) + "</span>").join("");
 // token avatar: initials on a color from the mint
@@ -322,6 +327,14 @@ function renderAlerts() {
 }
 
 // under a position: the copied wallet's buy vs mine and whether it still holds; what selling all would get
+function posStatus(p) {
+  const st = p.leader && p.leader.position, high = p.signals.find((x) => x.level === "high");
+  if (st && st.status === "out") return '<span class="pill high">copied wallet sold out</span>';
+  if (st && st.status === "partial") return '<span class="pill warn">copied wallet sold ' + Math.round((1 - st.heldPct) * 100) + "%</span>";
+  if (high) return '<span class="pill high">' + esc(high.text) + "</span>";
+  if (st) return '<span class="pill ok">copied wallet holding</span>';
+  return p.signals.length ? '<span class="pill warn">' + esc(p.signals[0].text) + "</span>" : '<span class="pill">no copied wallet trade</span>';
+}
 function cmpLine(p) {
   const parts = [], L = p.leader, q = p.liquidity;
   if (L) {
@@ -378,17 +391,21 @@ async function positions() {
   $("#pos").innerHTML = (live.length ? "" : '<div class="empty"><b>Nothing worth more than 0.001 SOL</b></div>') + live.map((p) => {
     const s = p.summary;
     const extra = (s && !s.live ? '<span class="pill">price may lag</span>' : "") + (!s ? '<span class="pill">waiting for trades</span>' : "");
+    const sub = (s && s.ageMs != null ? dur(s.ageMs / 1000) + " old" : esc(p.name || short(p.mint))) + (me.settings.wallets.length > 1 ? " · " + short(p.wallet) : "");
+    const pnl = p.pnlSol == null ? '<span class="faint" title="Bought before the site saw it">—</span>'
+      : '<span class="' + cls(p.pnlSol) + '">' + sgn(p.pnlPct, 0) + "%<small>" + sgn(p.pnlSol, 3) + "</small></span>";
+    const more = '<div class="more">' + cmpLine(p) +
+      "<div>Market cap <b>" + usd(p.mcap) + "</b>" + (s && s.change5m != null ? ' <span class="' + cls(s.change5m) + '">' + sgn(s.change5m * 100, 0) + "% in 5 min</span>" : "") +
+        ' · net flow 60 s <b class="' + (s ? cls(s.net60s) : "") + '">' + (s ? sgn(s.net60s, 2) + " SOL" : "—") + "</b> · " + esc(p.name || "") + " " + copyBtn(p.mint) + "</div>" +
+      "<div>" + (p.signals.length ? pills(p.signals) : '<span class="pill ok">no sell signals</span>') + extra + "</div>" +
+      '<div style="display:flex;gap:4px;flex-wrap:wrap">' + me.links.map((l) => ext(l.url.replace("{mint}", p.mint), esc(l.label), "btn ghost sm")).join("") + "</div></div>";
     return '<div class="pos ' + level(p.signals) + '">' +
-      '<div class="tok">' + ava(p.symbol, p.mint) + '<div class="t"><b>' + esc(p.symbol) + '</b><div class="sub">' + esc(p.name || short(p.mint)) + " " + copyBtn(p.mint) +
-        (s && s.ageMs != null ? " · " + dur(s.ageMs / 1000) : "") + (me.settings.wallets.length > 1 ? " · " + short(p.wallet) : "") + "</div></div></div>" +
+      '<div class="tok">' + ava(p.symbol, p.mint) + '<div class="t"><b>' + esc(p.symbol) + '</b><div class="sub">' + sub + "</div></div></div>" +
       '<div class="m"><div class="k">Value</div><div class="v">' + sol(p.valueSol) + ' <span class="faint">SOL</span></div></div>' +
-      '<div class="m"><div class="k">P&amp;L</div><div class="v ' + cls(p.pnlSol) + '">' + (p.pnlSol == null ? '<span class="faint" title="Bought before the site saw it">—</span>' : sgn(p.pnlPct, 0) + "%") + "</div></div>" +
-      '<div class="m"><div class="k">Mcap · 5m</div><div class="v">' + usd(p.mcap) + (s && s.change5m != null ? ' <span class="' + cls(s.change5m) + '">' + sgn(s.change5m * 100, 0) + "%</span>" : "") + "</div></div>" +
-      '<div class="m"><div class="k">Flow 60s</div><div class="v ' + (s ? cls(s.net60s) : "") + '">' + (s ? sgn(s.net60s, 2) : "—") + "</div></div>" +
-      '<div class="acts">' + (canTrade(p.wallet) ? sellNow(p.mint) : ext(tokUrl(p.mint), "Sell on " + esc(me.links[0].label) + " ↗", "btn sell")) + "</div>" +
-      cmpLine(p) +
-      '<div class="sig">' + (p.signals.length ? pills(p.signals) : '<span class="pill ok">no sell signals</span>') + extra +
-        '<span style="margin-left:auto;display:flex;gap:4px">' + me.links.slice(1).map((l) => ext(l.url.replace("{mint}", p.mint), esc(l.label), "btn ghost sm")).join("") + "</span></div></div>";
+      '<div class="m"><div class="k">P&amp;L</div><div class="v pnlv">' + pnl + "</div></div>" +
+      '<div class="st">' + posStatus(p) + "</div>" +
+      '<div class="acts">' + (canTrade(p.wallet) ? sellPos(p.mint) : ext(tokUrl(p.mint), "Sell on " + esc(me.links[0].label) + " ↗", "btn sell")) + "</div>" +
+      fold("pos:" + p.mint, "Details", more) + "</div>";
   }).join("") + (dust.length ? '<div class="dust">' + dust.length + " dust / no price: " + dust.slice(0, 40).map((p) => ext(tokUrl(p.mint), esc(p.symbol), "")).join(", ") + (dust.length > 40 ? " …" : "") + "</div>" : "") + myResults(d.results);
 }
 
@@ -636,12 +653,16 @@ function fillSettings() {
   $("#a-on").checked = auto;
   $("#a-on").disabled = !on;
   $("#a-st").className = "pill " + (auto ? "ok" : "");
-  $("#a-st").textContent = auto ? "on · " + me.trade.autoSol + " SOL per buy" : on ? "off" : "off · trading is off";
+  $("#a-st").textContent = auto ? "on · " + me.trade.autoSol + " SOL" : on ? "off" : "trading is off";
+  const follow = on && me.trade.followSells;
+  $("#a-follow").checked = follow;
+  $("#a-follow").disabled = !on;
+  $("#f-st").className = "pill " + (follow ? "ok" : "");
+  $("#f-st").textContent = follow ? "on" : on ? "off" : "trading is off";
   $("#a-sol").value = me.trade.autoSol;
   $("#a-cap").value = me.trade.dailyCapSol;
   $("#a-risk").checked = me.trade.skipRisky;
-  $("#a-follow").checked = me.trade.followSells;
-  $("#a-today").textContent = "Today: " + me.trade.today.buys + " auto-buy" + (me.trade.today.buys === 1 ? "" : "s") + ", " + sol(me.trade.today.spent) + " of " + me.trade.dailyCapSol + " SOL.";
+  $("#a-today").textContent = "Today: " + me.trade.today.buys + " buy" + (me.trade.today.buys === 1 ? "" : "s") + " · " + sol(me.trade.today.spent) + " of " + me.trade.dailyCapSol + " SOL";
   $("#s-sl").value = me.trade.slippagePct;
   $("#s-tip").value = String(me.trade.senderTip || 0);
   $("#posnote").textContent = on ? "Sell buttons trade right here with " + short(me.trade.wallet) + ", after you confirm." + (auto ? " Auto-buy is on." : "") + (me.trade.followSells ? " Following copied wallet sells." : "") : "“Sell” opens the token on GMGN. " + (me.trade.wallet ? "Trading on this site is turned off in Settings." : "To sell from this site, add your trading wallet’s key in Settings.");
@@ -654,7 +675,7 @@ async function saveSettings(extra) {
     $("#setmsg").innerHTML = '<span class="pill high">' + esc(r.error) + "</span>";
     // nothing was saved: the switches go back to what is saved, and the wrong field gets the focus
     const on = !!me.trade.wallet && me.trade.enabled;
-    $("#k-on").checked = on; $("#a-on").checked = on && me.trade.auto;
+    $("#k-on").checked = on; $("#a-on").checked = on && me.trade.auto; $("#a-follow").checked = on && me.trade.followSells;
     if (r.field && $("#" + r.field)) $("#" + r.field).focus();
     return;
   }
@@ -665,6 +686,10 @@ $("#g-rm").onclick = () => { if (confirm("Remove your GMGN API key from this sit
 $("#a-on").onchange = () => {
   if ($("#a-on").checked && !confirm("Turn auto-buy on? The site will spend " + $("#a-sol").value + " SOL each time a wallet you copy buys a new token, up to " + $("#a-cap").value + " SOL a day. Turn GMGN copy trade off first.")) { $("#a-on").checked = false; return; }
   saveSettings({ auto: $("#a-on").checked });
+};
+$("#a-follow").onchange = () => {
+  if ($("#a-follow").checked && !confirm("Turn auto-sell on? When a wallet you copy sells a token you hold, the site sells the same part of yours right away.")) { $("#a-follow").checked = false; return; }
+  saveSettings({ followSells: $("#a-follow").checked });
 };
 $("#k-on").onchange = () => saveSettings({ tradeEnabled: $("#k-on").checked });
 $("#k-rm").onclick = () => { if (confirm("Remove the trading key from this site? Trading turns off.")) saveSettings({ tradeKey: "", tradeRemove: true }); };
