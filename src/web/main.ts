@@ -238,8 +238,10 @@ async function main(): Promise<void> {
         const bad = [...wallets, ...copied].filter((w) => !isAddress(w));
         if (bad.length) return send(res, 400, { error: `not a Solana address: ${bad.join(", ")}` });
         if (wallets.length > 10 || copied.length > 50) return send(res, 400, { error: "at most 10 own wallets and 50 copied wallets" });
-        const tgChatId = String(j.tgChatId ?? "").trim();
-        if (tgChatId && !/^-?\d{4,20}$/.test(tgChatId)) return send(res, 400, { error: "Telegram chat id is a number" });
+        // accept what @userinfobot's reply looks like when copied whole ("Id: 123456789")
+        let tgChatId = String(j.tgChatId ?? "").trim();
+        if (tgChatId && !/^-?\d{4,20}$/.test(tgChatId)) tgChatId = tgChatId.match(/-?\d{5,20}/)?.[0] ?? tgChatId;
+        if (tgChatId && !/^-?\d{4,20}$/.test(tgChatId)) return send(res, 400, { error: "Telegram chat id: digits only, like 123456789 (not a @username). Leave it empty if you don’t use Telegram.", field: "s-t" });
         const gmgnKey = String(j.gmgnKey ?? "").trim();
         if (gmgnKey && !/^[\w.-]{8,256}$/.test(gmgnKey)) return send(res, 400, { error: "That does not look like a GMGN API key" });
         const tradeKey = String(j.tradeKey ?? "").trim();

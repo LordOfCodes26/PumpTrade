@@ -648,7 +648,14 @@ async function saveSettings(extra) {
   $("#setmsg").innerHTML = '<span class="mute">Saving…</span>';
   const r = await api("/api/settings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Object.assign({ wallets: $("#s-w").value, copied: $("#s-c").value, tgChatId: $("#s-t").value, gmgnKey: $("#s-g").value, tradeKey: $("#s-k").value, maxBuySol: +$("#s-mb").value, slippagePct: +$("#s-sl").value, senderTip: +$("#s-tip").value,
     autoSol: +$("#a-sol").value, dailyCapSol: +$("#a-cap").value, skipRisky: $("#a-risk").checked }, extra)) });
-  if (r.error) { $("#setmsg").innerHTML = '<span class="pill high">' + esc(r.error) + "</span>"; return; }
+  if (r.error) {
+    $("#setmsg").innerHTML = '<span class="pill high">' + esc(r.error) + "</span>";
+    // nothing was saved: the switches go back to what is saved, and the wrong field gets the focus
+    const on = !!me.trade.wallet && me.trade.enabled;
+    $("#k-on").checked = on; $("#a-on").checked = on && me.trade.auto;
+    if (r.field && $("#" + r.field)) $("#" + r.field).focus();
+    return;
+  }
   me.settings = r.settings; me.gmgn = r.gmgn; me.trade = r.trade; fillSettings();
   $("#setmsg").innerHTML = r.warning ? '<span class="pill warn">' + esc(r.warning) + "</span>" : '<span class="pill ok">Saved. Balances load within a minute.</span>';
 }
