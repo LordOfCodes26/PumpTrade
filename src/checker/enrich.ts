@@ -94,6 +94,17 @@ export class Enricher {
     });
   }
 
+  /** SOL balance of each wallet (100 per request); wallets that fail are left out. */
+  async solBalances(wallets: string[]): Promise<Map<string, number>> {
+    const out = new Map<string, number>();
+    for (let i = 0; i < wallets.length; i += 100) {
+      const batch = wallets.slice(i, i + 100);
+      const res = await this.rpc("getMultipleAccounts", [batch, { encoding: "base64", dataSlice: { offset: 0, length: 0 } }]).catch(() => null);
+      res?.value?.forEach((a: any, j: number) => out.set(batch[j], a ? a.lamports / 1e9 : 0));
+    }
+    return out;
+  }
+
   private async rpc(method: string, params: unknown[]): Promise<any> {
     const res = await fetch(this.httpUrl, {
       method: "POST",

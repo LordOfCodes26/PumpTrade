@@ -154,7 +154,8 @@ migrates. Trade buttons come from `CHECKER_LINKS` (referral links go there).
   (`data/checker/launches/`). Users and watchlists: `data/checker/users.json`.
 - Smart wallets: `python/wallet_scores.py` (daily, `deploy/pumpcheck-scores.timer`) writes
   `data/smart_wallets.json` from the last 7 days of raw trades: >= 3 closed positions, >= 2 SOL
-  realized, >= 50% wins, <= 50% flipped within 60 s.
+  realized, >= 50% wins, <= 50% flipped within 60 s. Only those holding at least `CHECKER_SMART_MIN_USD`
+  ($10K) in SOL count as smart; balances are refreshed every 30 min (about 30 of ~950 wallets pass).
 - Reports also use DexScreener (age, 6h/24h change, volume, transaction counts), the chain (the
   creator from the bonding curve account and its current balance) and the token metadata (socials),
   each cached and given at most 6 s (`src/checker/enrich.ts`). Tokens launched while no create
@@ -164,6 +165,12 @@ migrates. Trade buttons come from `CHECKER_LINKS` (referral links go there).
   `data/checker/creators.jsonl`) and `wallet_scores.py` writes `data/devs.json` (launches,
   migrations and best market cap per creator).
 - Owner commands: `/stats`, `/link <source>`.
+- Channels (`src/checker/channel.ts`): with `CHECKER_CHANNEL_EN` / `CHECKER_CHANNEL_ZH` set to channels where
+  the bot is an admin, it posts dev sell-outs (the dev of a token with >= 30 SOL of buys sold >= 90% of its
+  bag for >= 2 SOL; about 24 a day, at most 3 an hour) with the full report, the tokens that graduated every
+  2 hours, smart-wallet dumps (2+ smart wallets each sold half or more of their bag within 30 min; about
+  9 a day), and a daily recap at 00:00 UTC. Token links in posts open the bot with `?start=c_<mint>`, which
+  runs the check; those users count as source "channel".
 
 ## PumpSwap (after migration)
 

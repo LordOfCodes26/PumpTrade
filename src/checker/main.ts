@@ -13,6 +13,7 @@ import { mcapSol, toSol } from "../pump/curve";
 import type { TradeEvent } from "../pump/events";
 import { RawTradeRecorder } from "../rawtrades";
 import { CheckerBot } from "./bot";
+import { ChannelPoster } from "./channel";
 import { Enricher } from "./enrich";
 import { TokenBook } from "./tokens";
 
@@ -49,6 +50,18 @@ async function main(): Promise<void> {
   await refreshPrice();
   setInterval(() => void refreshPrice(), 5 * 60_000).unref();
 
+  // smart wallet = profitable (smart_wallets.json) and at least CHECKER_SMART_MIN_USD in SOL
+  const smartMinUsd = Number(env("CHECKER_SMART_MIN_USD", "10000"));
+  const refreshRich = async () => {
+    if (!solUsd || !book.profitable.size) return;
+    const bal = await enrich.solBalances([...book.profitable.keys()]);
+    if (bal.size < book.profitable.size * 0.9) return log.warn(`checker: only ${bal.size} wallet balances, keeping the smart list`);
+    book.setRich(bal, solUsd, smartMinUsd);
+    log.info(`checker: ${book.smart.size} of ${book.profitable.size} profitable wallets hold $${smartMinUsd.toLocaleString()}+ in SOL`);
+  };
+  await refreshRich();
+  setInterval(() => void refreshRich(), 30 * 60_000).unref();
+
   const onTrade = (t: TradeEvent, amm: boolean) => {
     if (!t.solQuoted || t.mayhem) return;
     raw?.onTrade(t, amm ? "a" : "c");
@@ -57,6 +70,7 @@ async function main(): Promise<void> {
       mcap: mcapSol(t.virtualSolReserves, t.virtualTokenReserves),
     }, amm);
     if (bot.watched(t.mint)) bot.onTrade(news);
+    if (channel.enabled && !amm) channel.onTrade(news);
   };
 
   // PumpSwap trades of watched tokens (after migration): one subscription per pool. Migrated
@@ -100,6 +114,17 @@ async function main(): Promise<void> {
     },
     enrich,
   });
+  // CHECKER_CHANNEL_EN / _ZH: @channel names (or ids) the bot posts to, as an admin
+  const channel = new ChannelPoster(book, {
+    channels: ([["en", env("CHECKER_CHANNEL_EN")], ["zh", env("CHECKER_CHANNEL_ZH")]] as const)
+      .filter(([, chat]) => chat).map(([lang, chat]) => ({ chat, lang })),
+    username: () => bot.username,
+    report: (lang, mint) => bot.reportFor(lang, mint),
+    send: (chat, html, markup) => bot.send(chat, html, markup),
+    names: async (mint) => fetchTokenMetadata(httpUrl, mint),
+    links,
+  });
+
   setInterval(() => {
     const now = Date.now();
     for (const [pool, until] of followUntil) {
@@ -115,9 +140,15 @@ async function main(): Promise<void> {
   streamEvents(wsUrl, (_sig, ev) => {
     if (ev.kind === "create") {
       const c = ev.data;
-      if (c.solQuoted && !c.mayhem) book.onCreate({ t: Date.now(), mint: c.mint, name: c.name, symbol: c.symbol, uri: c.uri, creator: c.creator, user: c.user });
+      if (c.solQuoted && !c.mayhem) {
+        book.onCreate({ t: Date.now(), mint: c.mint, name: c.name, symbol: c.symbol, uri: c.uri, creator: c.creator, user: c.user });
+        channel.onLaunch();
+      }
     } else if (ev.kind === "trade") onTrade(ev.data, false);
-    else if (book.onComplete(ev.data.mint) && bot.watched(ev.data.mint)) bot.onMigrated(ev.data.mint);
+    else if (book.onComplete(ev.data.mint)) {
+      if (bot.watched(ev.data.mint)) bot.onMigrated(ev.data.mint);
+      channel.onMigrated(ev.data.mint);
+    }
   });
   await bot.start();
 
@@ -128,6 +159,7 @@ async function main(): Promise<void> {
 
   const stop = () => {
     bot.flush();
+    channel.flush();
     raw?.flush();
     process.exit(0);
   };

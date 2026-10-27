@@ -27,7 +27,7 @@ const T = {
       "👋 <b>Pump.fun Token Checker</b>\n\n" +
       "Send me a pump.fun token address (or a pump.fun / GMGN / DexScreener link) and I'll check it:\n" +
       "• launch bundles and snipers\n• the dev: holdings, sells and how many tokens they launched\n• top holders\n" +
-      "• profitable (\"smart\") wallets buying or selling\n• volume, price moves and selling pressure right now\n\n" +
+      "• smart wallets (profitable in the last 7 days, $10K+ in SOL) buying or selling\n• volume, price moves and selling pressure right now\n\n" +
       "Tap 🔔 <b>Watch</b> on a report and I'll message you when a dump starts, a smart wallet sells, or the dev sells.\n\n" +
       "Commands: /check &lt;address&gt; · /list · /unwatch &lt;address&gt; · /lang\n\n" +
       "<i>Information only, not financial advice. Most pump.fun tokens go to zero. Trade buttons may be referral links.</i>",
@@ -89,7 +89,7 @@ const T = {
     rDump: "Heavy selling right now",
     rDown: (x: string) => `Down ${x}% in the last hour`,
     rFromAth: (x: string) => `${x}% below its high`,
-    rNew: "Very new token (< 10 min)",
+    rNew: "Very new token (&lt; 10 min)",
     rNoSocials: "No socials (no Twitter, Telegram or website)",
     footer: (since: string) => `<i>Holder data from trades seen since ${since} (transfers are invisible). Not financial advice.</i>`,
     // alerts
@@ -99,13 +99,30 @@ const T = {
     aDev: (s: number, hold: string) => `👨‍💻 <b>Dev selling</b>: sold ${sol(s)} SOL, now holds ${hold}%`,
     aMigrated: "🎓 <b>Migrated</b> to PumpSwap",
     statsTitle: "📊 <b>Checker stats</b>",
+    // channel posts
+    chSoldOut: (s: number) => `🚨 <b>DEV SOLD OUT</b>: the dev sold nearly all of their tokens for ${sol(s)} SOL`,
+    chGrads: (n: number, h: number) => `🎓 <b>${n} tokens graduated</b> to PumpSwap in the last ${h} h`,
+    chDevHolds: (x: string) => `dev ${x}%`,
+    chBundle: (x: string) => `bundle ${x}%`,
+    chTop10: (x: string) => `top 10 ${x}%`,
+    chMore: (n: number) => `…and ${n} more`,
+    chCheck: "check",
+    chCheckBtn: "🔍 Full check",
+    chRecap: (day: string) => `📊 <b>pump.fun daily recap</b>, ${day} (UTC)`,
+    chSmartSelling: (n: number, sold: number[]) =>
+      `🧠 <b>SMART WALLETS SELLING</b>: ${n} smart wallets (profitable, $10K+ in SOL) sold half or more of their bags within 30 min (${sold.map(sol).join(" + ")} SOL)`,
+    chRecapCounts: (launches: number, grads: number, rate: string, outs: number, smart: number) =>
+      `🚀 Launches: ${launches}\n🎓 Graduated: ${grads} (${rate}%)\n🚨 Dev sell-outs on tokens with volume: ${outs}\n🧠 Tokens dumped by smart wallets: ${smart}`,
+    chRunners: "🏆 <b>Highest market caps of the day's launches</b>",
+    chRunner: (ath: string, off: string) => `ATH ${ath} SOL, now ${off}% below`,
+    chFooter: (bot: string) => `🔍 Check any token before you buy: ${bot}\n<i>Not financial advice.</i>`,
   },
   zh: {
     welcome:
       "👋 <b>Pump.fun 代币检测</b>\n\n" +
       "发送 pump.fun 代币地址（或 pump.fun / GMGN / DexScreener 链接），我来检测：\n" +
       "• 开盘捆绑与狙击钱包\n• 开发者：持仓、卖出、发过多少币\n• 前几大持有人\n" +
-      "• 盈利（\"聪明钱\"）钱包的买入与卖出\n• 成交量、涨跌和当前抛压\n\n" +
+      "• 聪明钱（近 7 天盈利且持有 1 万美元以上 SOL）的买入与卖出\n• 成交量、涨跌和当前抛压\n\n" +
       "在报告上点 🔔 <b>监控</b>，出现砸盘、聪明钱卖出或开发者卖出时我会通知你。\n\n" +
       "命令：/check &lt;地址&gt; · /list · /unwatch &lt;地址&gt; · /lang\n\n" +
       "<i>仅供参考，不构成投资建议。大多数 pump.fun 代币最终归零。交易按钮可能是推荐链接。</i>",
@@ -175,6 +192,22 @@ const T = {
     aDev: (s: number, hold: string) => `👨‍💻 <b>开发者卖出</b>：卖出 ${sol(s)} SOL，现持有 ${hold}%`,
     aMigrated: "🎓 <b>已迁移</b>到 PumpSwap",
     statsTitle: "📊 <b>机器人统计</b>",
+    chSoldOut: (s: number) => `🚨 <b>开发者清仓</b>：开发者卖出了几乎全部代币，得到 ${sol(s)} SOL`,
+    chGrads: (n: number, h: number) => `🎓 过去 ${h} 小时 <b>${n} 个代币毕业</b>到 PumpSwap`,
+    chDevHolds: (x: string) => `开发者 ${x}%`,
+    chBundle: (x: string) => `捆绑 ${x}%`,
+    chTop10: (x: string) => `前十 ${x}%`,
+    chMore: (n: number) => `……还有 ${n} 个`,
+    chCheck: "检测",
+    chCheckBtn: "🔍 完整检测",
+    chRecap: (day: string) => `📊 <b>pump.fun 每日回顾</b>，${day}（UTC）`,
+    chSmartSelling: (n: number, sold: number[]) =>
+      `🧠 <b>聪明钱卖出</b>：${n} 个聪明钱钱包（盈利，持有 1 万美元以上 SOL）在 30 分钟内卖出了一半以上持仓（${sold.map(sol).join(" + ")} SOL）`,
+    chRecapCounts: (launches: number, grads: number, rate: string, outs: number, smart: number) =>
+      `🚀 发行：${launches}\n🎓 毕业：${grads}（${rate}%）\n🚨 有成交量的代币中开发者清仓：${outs}\n🧠 被聪明钱卖出的代币：${smart}`,
+    chRunners: "🏆 <b>当日发行代币的最高市值</b>",
+    chRunner: (ath: string, off: string) => `最高 ${ath} SOL，现在低 ${off}%`,
+    chFooter: (bot: string) => `🔍 买入前先检测：${bot}\n<i>不构成投资建议。</i>`,
   },
 };
 

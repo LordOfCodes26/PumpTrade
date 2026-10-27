@@ -11,6 +11,7 @@ const USERS_FILE = "data/checker/users.json";
 const GROUPS_FILE = "data/checker/groups.json";
 const SOURCE_RE = /^[A-Za-z0-9_-]{1,64}$/; // allowed in t.me/<bot>?start=<source>
 const MINT_RE = /[1-9A-HJ-NP-Za-km-z]{32,44}/;
+const CHANNEL_START_RE = /^c_([1-9A-HJ-NP-Za-km-z]{32,44})$/; // ?start=c_<mint>: a token link from a channel post
 const CHECKS_PER_MIN = 20;
 const ALERT_COOLDOWN_MS = 10 * 60_000;
 const SEND_GAP_MS = 40; // stay well under Telegram's ~30 messages/s
@@ -52,7 +53,7 @@ export class CheckerBot {
   private recentChecks = new Map<string, number[]>();
   private lastAlert = new Map<string, number>(); // `${mint}:${kind}` -> time
   private checksToday = 0;
-  private username = "";
+  username = "";
 
   constructor(private book: TokenBook, private o: CheckerOptions) {
     if (existsSync(USERS_FILE)) {
@@ -202,13 +203,16 @@ export class CheckerBot {
     const mint = arg.match(MINT_RE)?.[0];
 
     switch (cmd) {
-      case "start":
-        // first link a user opened counts as their source; a token address as payload is a check
-        if (!u.source && SOURCE_RE.test(arg) && !mint) {
-          u.source = arg;
+      case "start": {
+        // first link a user opened counts as their source; a channel's token link is also a check
+        const fromChannel = arg.match(CHANNEL_START_RE)?.[1];
+        if (!u.source && SOURCE_RE.test(arg)) {
+          u.source = fromChannel ? "channel" : arg;
           this.dirty = true;
         }
+        if (fromChannel && isPrivate) return this.check(chat, String(m.from.id), u, fromChannel, true);
         return this.send(chat, L.welcome, this.langKeyboard());
+      }
       case "help":
         return this.send(chat, L.welcome, this.langKeyboard());
       case "lang":
@@ -297,7 +301,7 @@ export class CheckerBot {
   }
 
   /** Our trade data plus DexScreener, the chain and metadata (each given at most 6 s). */
-  private async reportFor(lang: Lang, mint: string): Promise<string | null> {
+  async reportFor(lang: Lang, mint: string): Promise<string | null> {
     const tok = this.book.get(mint);
     const e = this.o.enrich;
     const l = tok?.launch;
@@ -425,7 +429,7 @@ export class CheckerBot {
     return { inline_keyboard: [[{ text: "English", callback_data: "l:en" }, { text: "中文", callback_data: "l:zh" }]] };
   }
 
-  private send(chat: string, text: string, markup?: object): void {
+  send(chat: string, text: string, markup?: object): void {
     this.sendChain = this.sendChain.then(async () => {
       const body = await tgCall(this.o.token, "sendMessage", {
         chat_id: chat, text, parse_mode: "HTML", link_preview_options: { is_disabled: true }, ...(markup ? { reply_markup: markup } : {}),

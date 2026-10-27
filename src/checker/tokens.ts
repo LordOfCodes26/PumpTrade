@@ -55,7 +55,7 @@ export interface Token {
   balances: Map<string, number>; // wallet -> tokens, from the trades we saw
   bundle: Map<string, number>; // launch buyers (not the dev) -> tokens held at the end of the launch window
   snipers: Map<string, number>; // other buyers of the first SNIPE_MS -> tokens held at the end of that window
-  flows: Map<string, [bought: number, soldSol: number]>; // per wallet: tokens bought, SOL received from sells
+  flows: Map<string, [bought: number, soldSol: number, boughtSol: number]>; // per wallet: tokens bought, SOL received from sells, SOL spent on buys
   recent: Trade[]; // last 60 minutes
   before: number | null; // market cap at the last trade older than `recent`
   buySol: number;
@@ -77,7 +77,9 @@ export interface TradeNews {
 export class TokenBook {
   private tokens = new Map<string, Token>();
   private launches = new Map<string, Launch>(); // create events whose first trade is still to come
-  smart: SmartWallets = new Map();
+  profitable: SmartWallets = new Map(); // data/smart_wallets.json
+  smart: SmartWallets = new Map(); // the profitable wallets with at least $10K in SOL (setRich)
+  private rich: Set<string> | null = null; // null until balances are known: then all profitable wallets count
   devs: DevHistory = new Map();
   private mtimes = new Map<string, number>();
 
@@ -91,6 +93,10 @@ export class TokenBook {
 
   get size(): number {
     return this.tokens.size;
+  }
+
+  all(): Token[] {
+    return [...this.tokens.values()];
   }
 
   onCreate(l: Launch, record = true): void {
@@ -119,8 +125,8 @@ export class TokenBook {
     if (bal > 0) tok.balances.set(tr.user, bal);
     else tok.balances.delete(tr.user);
 
-    const f = tok.flows.get(tr.user) ?? [0, 0];
-    if (tr.buy) f[0] += tr.tokens;
+    const f = tok.flows.get(tr.user) ?? [0, 0, 0];
+    if (tr.buy) (f[0] += tr.tokens), (f[2] += tr.sol);
     else f[1] += tr.sol;
     tok.flows.set(tr.user, f);
 
@@ -185,7 +191,10 @@ export class TokenBook {
   /** (Re)load data/smart_wallets.json and data/devs.json when they changed. */
   loadSmart(path = "data/smart_wallets.json", devPath = "data/devs.json"): void {
     for (const [file, set] of [
-      [path, (j: any) => (this.smart = new Map(Object.entries(j.wallets) as [string, [number, number, number, number]][]))],
+      [path, (j: any) => {
+        this.profitable = new Map(Object.entries(j.wallets) as [string, [number, number, number, number]][]);
+        this.applyRich();
+      }],
       [devPath, (j: any) => (this.devs = new Map(Object.entries(j.devs) as [string, [number, number, number]][]))],
     ] as const) {
       if (!existsSync(file)) continue;
@@ -200,6 +209,17 @@ export class TokenBook {
         log.warn(`checker: could not read ${file}: ${e.message}`);
       }
     }
+  }
+
+  /** Profitable wallets whose SOL balance is at least `minUsd` become the smart wallets. */
+  setRich(balances: Map<string, number>, solUsd: number, minUsd: number): void {
+    this.rich = new Set([...balances].filter(([, b]) => b * solUsd >= minUsd).map(([w]) => w));
+    this.applyRich();
+  }
+
+  private applyRich(): void {
+    const rich = this.rich;
+    this.smart = rich ? new Map([...this.profitable].filter(([w]) => rich.has(w))) : this.profitable;
   }
 
   /** Rebuild the last `hours` from the launch log and the raw trade log. */
