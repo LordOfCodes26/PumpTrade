@@ -9,6 +9,8 @@ export const streamHealth = { connectedAt: 0, lastMessageAt: 0, reconnects: 0 };
 
 export function streamEvents(wsUrl: string, onEvent: (sig: string, ev: PumpEvent) => void): void {
   let backoff = 1_000;
+  // The RPC can deliver a transaction twice (the public endpoint does it for about half of them)
+  let seen = new Set<string>();
 
   const connect = () => {
     const ws = new WebSocket(wsUrl, { maxPayload: 0 });
@@ -29,7 +31,7 @@ export function streamEvents(wsUrl: string, onEvent: (sig: string, ev: PumpEvent
         method: "logsSubscribe",
         params: [{ mentions: [PUMP_PROGRAM_ID.toBase58()] }, { commitment: "processed" }],
       }));
-      log.info(`subscribed to pump.fun logs via ${wsUrl}`);
+      log.info(`subscribed to pump.fun logs via ${wsUrl.replace(/\?.*$/, "")}`); // no query string: it can hold an API key
     });
     ws.on("message", (raw) => {
       alive = true;
@@ -37,7 +39,9 @@ export function streamEvents(wsUrl: string, onEvent: (sig: string, ev: PumpEvent
       const msg = JSON.parse(raw.toString());
       if (msg.method !== "logsNotification") return;
       const value = msg.params.result.value;
-      if (value.err !== null) return; // failed tx: no state change
+      if (value.err !== null || seen.has(value.signature)) return; // failed tx: no state change
+      seen.add(value.signature);
+      if (seen.size > 50_000) seen = new Set([...seen].slice(-25_000));
       for (const ev of eventsFromLogs(value.logs ?? [])) onEvent(value.signature, ev);
     });
     ws.on("error", (e) => log.warn(`websocket error: ${e.message}`));

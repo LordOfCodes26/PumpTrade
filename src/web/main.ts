@@ -1,0 +1,337 @@
+// Private website for copy trading: the copy trade buys, you decide when to sell. Shows what your
+// wallets hold with live sell signals and alerts, the wallets you copy, a token check and the
+// paper bot. Read-only: no private keys, no transactions; "Sell" opens the token on GMGN.
+//   npm run web
+// Separate from the Telegram bots: own process, own stream. Needs WEB_USERS in .env
+// ("name:password,name2:password2"). WEB_PORT (8090), WEB_HOST (0.0.0.0), WEB_TRUST_PROXY=1
+// behind a reverse proxy (Caddy / nginx for HTTPS).
+import "dotenv/config";
+import { generateKeyPairSync } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { join } from "node:path";
+import { gmgnApi, GmgnError } from "../gmgn";
+import { MentionStream, streamEvents } from "../listener";
+import { log } from "../log";
+import { fetchTokenMetadata } from "../metadata";
+import { tgCall } from "../notify";
+import { ammEventsFromLogs, fetchPoolMints, isPoolCreated, poolForMint, toTradeEvent } from "../pump/amm";
+import { mcapSol, toSol } from "../pump/curve";
+import type { TradeEvent } from "../pump/events";
+import { Auth } from "./auth";
+import { Engine, isAddress, type Settings } from "./engine";
+import { ICON_SVG } from "./icon";
+import { APP, LOGIN } from "./page";
+
+const WSOL = "So11111111111111111111111111111111111111112";
+const env = (k: string, def = "") => (process.env[k] ?? def).trim();
+const DEFAULT_LINKS = "GMGN|https://gmgn.ai/sol/token/{mint},DexScreener|https://dexscreener.com/solana/{mint},pump.fun|https://pump.fun/coin/{mint}";
+
+async function main(): Promise<void> {
+  const auth = new Auth(env("WEB_USERS"), env("WEB_TRUST_PROXY") === "1");
+  if (!auth.names.length) throw new Error('set WEB_USERS in .env, e.g. WEB_USERS="me:long-password,friend:another-password"');
+  const wsUrl = env("RPC_WS_URL", "wss://api.mainnet-beta.solana.com");
+  const httpUrl = env("RPC_HTTP_URL") || wsUrl.replace(/^ws/, "http");
+  const botState = `http://127.0.0.1:${env("DASHBOARD_PORT", "8080")}/api/state`;
+  const tgToken = env("TELEGRAM_BOT_TOKEN");
+  const links = env("WEB_LINKS", DEFAULT_LINKS).split(",").map((s) => s.split("|")).filter((p) => p.length === 2 && p[1].includes("{mint}"))
+    .map(([label, url]) => ({ label: label.trim(), url: url.trim() }));
+
+  // PumpSwap trades: pools of held tokens, and every swap of a copied wallet
+  const poolMint = new Map<string, string>();
+  const mentions = new MentionStream(wsUrl, (_sig, logs) => {
+    for (const e of ammEventsFromLogs(logs)) {
+      if (isPoolCreated(e)) continue;
+      const mint = poolMint.get(e.pool);
+      if (mint) onTrade(toTradeEvent(e, mint, WSOL), true);
+      else void fetchPoolMints(httpUrl, e.pool).then((p) => {
+        if (p?.quoteMint !== WSOL) return;
+        poolMint.set(e.pool, p.baseMint);
+        onTrade(toTradeEvent(e, p.baseMint, WSOL), true);
+      });
+    }
+  });
+  const heldPools = new Set<string>();
+  const engine = new Engine(
+    auth.names,
+    httpUrl,
+    (chatId, html) => {
+      if (tgToken) void tgCall(tgToken, "sendMessage", { chat_id: chatId, text: html, parse_mode: "HTML" }).catch((e) => log.warn(`web: telegram failed: ${e.message}`));
+    },
+    (mints) => {
+      const want = new Set([...mints].map((m) => poolForMint(m)));
+      for (const m of mints) poolMint.set(poolForMint(m), m);
+      for (const p of want) if (!heldPools.has(p)) mentions.add(p), heldPools.add(p);
+      for (const p of heldPools) if (!want.has(p)) mentions.remove(p), heldPools.delete(p);
+    },
+  );
+  const followCopied = () => {
+    for (const s of Object.values(engine.settings)) for (const w of s.copied) mentions.add(w);
+  };
+  followCopied();
+
+  const onTrade = (t: TradeEvent, amm: boolean) => {
+    if (!t.solQuoted || t.mayhem) return;
+    engine.book.onTrade(t.mint, {
+      t: Date.now(), user: t.user, buy: t.isBuy, sol: toSol(t.solAmount), tokens: Number(t.tokenAmount),
+      mcap: mcapSol(t.virtualSolReserves, t.virtualTokenReserves),
+    }, amm);
+  };
+
+  const refreshPrice = async () => {
+    try {
+      const res = await fetch(`https://api.geckoterminal.com/api/v2/simple/networks/solana/token_price/${WSOL}`, { signal: AbortSignal.timeout(10_000) });
+      const p = Number(((await res.json()) as any).data.attributes.token_prices[WSOL]);
+      if (p > 0) engine.solUsd = p;
+    } catch {
+      // keep the last price
+    }
+  };
+  await refreshPrice();
+  setInterval(() => void refreshPrice(), 5 * 60_000).unref();
+
+  engine.book.loadSmart();
+  setInterval(() => engine.book.loadSmart(), 10 * 60_000).unref();
+  await engine.book.replay(Number(env("WEB_REPLAY_H", "24")));
+  engine.live = true;
+
+  streamEvents(wsUrl, (_sig, ev) => {
+    if (ev.kind === "create") {
+      const c = ev.data;
+      if (c.solQuoted && !c.mayhem) engine.book.onCreate({ t: Date.now(), mint: c.mint, name: c.name, symbol: c.symbol, uri: c.uri, creator: c.creator, user: c.user });
+    } else if (ev.kind === "trade") onTrade(ev.data, false);
+    else engine.book.onComplete(ev.data.mint);
+  });
+
+  let refreshing = false;
+  const refresh = async () => {
+    if (refreshing) return;
+    refreshing = true;
+    await engine.refreshHoldings().catch((e) => log.warn(`web: holdings: ${e.message}`));
+    refreshing = false;
+  };
+  void refresh();
+  setInterval(() => void refresh(), Number(env("WEB_HOLDINGS_SEC", "20")) * 1000).unref();
+  setInterval(() => engine.checkFlows(), 5_000).unref();
+  const sampleSol = () => void engine.sampleSol().catch((e) => log.warn(`web: SOL balances: ${e.message}`));
+  sampleSol();
+  setInterval(sampleSol, 5 * 60_000).unref();
+  const refreshGmgn = () => void engine.refreshAllGmgn().catch((e) => log.warn(`web: GMGN: ${e.message}`));
+  refreshGmgn();
+  setInterval(refreshGmgn, 10 * 60_000).unref();
+  setInterval(() => {
+    engine.book.prune(Date.now(), engine.keep);
+    log.info(`web: ${engine.book.size} tokens · SOL $${engine.solUsd.toFixed(2)}`);
+  }, 10 * 60_000).unref();
+
+  // token names for tokens whose launch we did not see: one lookup at a time (the public RPC
+  // rate-limits bursts), failures retried after 10 minutes
+  type Meta = { name: string; symbol: string } | null;
+  const names = new Map<string, { at: number; ok: boolean; p: Promise<Meta> }>();
+  let queue: Promise<unknown> = Promise.resolve();
+  const nameOf = (mint: string): Promise<Meta> => {
+    const c = names.get(mint);
+    if (c && (c.ok || Date.now() - c.at < 10 * 60_000)) return c.p;
+    const p: Promise<Meta> = queue.then(() => fetchTokenMetadata(httpUrl, mint)).catch(() => null);
+    queue = p.then(() => new Promise((r) => setTimeout(r, 250)));
+    const entry = { at: Date.now(), ok: false, p };
+    void p.then((m) => (entry.ok = m !== null));
+    names.set(mint, entry);
+    return p;
+  };
+  const named = async <T extends { mint: string; symbol: string; name: string }>(x: T): Promise<T> => {
+    if (x.name) return x;
+    const m = await Promise.race([nameOf(x.mint), new Promise<null>((r) => setTimeout(() => r(null), 1_500))]);
+    return m ? { ...x, name: m.name, symbol: m.symbol || x.symbol } : x;
+  };
+
+  let botCache: { at: number; body: string } = { at: 0, body: "" };
+  const bot = async (): Promise<string> => {
+    if (Date.now() - botCache.at < 2_000) return botCache.body;
+    try {
+      const s: any = await (await fetch(botState, { signal: AbortSignal.timeout(5_000) })).json();
+      const body = JSON.stringify({
+        ok: true, uptimeSec: s.uptimeSec, paused: s.paused, health: s.health,
+        books: s.books.map(({ history, ...b }: any) => b), positions: s.positions, trades: s.trades.slice(0, 20),
+      });
+      botCache = { at: Date.now(), body };
+    } catch (e: any) {
+      botCache = { at: Date.now(), body: JSON.stringify({ ok: false, error: `paper bot not reachable (${e.message})` }) };
+    }
+    return botCache.body;
+  };
+
+  const server = createServer(async (req, res) => {
+    try {
+      await route(req, res);
+    } catch (e: any) {
+      log.warn(`web: ${req.method} ${req.url}: ${e.message}`);
+      if (!res.headersSent) send(res, 500, { error: "server error" });
+    }
+  });
+
+  async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? "/", "http://x");
+    const user = auth.user(req);
+    if (url.pathname === "/login" && req.method === "POST") {
+      const form = new URLSearchParams(await body(req));
+      const sid = auth.login(form.get("user") ?? "", form.get("password") ?? "", auth.ip(req));
+      if (sid === "locked") return html(res, 429, LOGIN("Too many wrong passwords. Try again in 15 minutes."));
+      if (!sid) return html(res, 401, LOGIN("Wrong name or password."));
+      log.info(`web: ${form.get("user")} logged in from ${auth.ip(req)}`);
+      res.writeHead(303, { location: "/", "set-cookie": auth.cookie(sid, req) }).end();
+      return;
+    }
+    if (url.pathname === "/logout" && req.method === "POST") {
+      auth.logout(req);
+      res.writeHead(303, { location: "/", "set-cookie": "sid=; Path=/; Max-Age=0" }).end();
+      return;
+    }
+    if (url.pathname === "/") return html(res, 200, user ? APP : LOGIN(""));
+    const asset = ASSETS[url.pathname];
+    if (asset) return void res.writeHead(200, { "content-type": asset.type, "cache-control": "public, max-age=86400" }).end(asset.body);
+    if (!url.pathname.startsWith("/api/")) return void res.writeHead(404).end();
+    if (!user) return send(res, 401, { error: "not logged in" });
+
+    switch (url.pathname) {
+      case "/api/me":
+        return send(res, 200, { user, settings: engine.settings[user], links, solUsd: engine.solUsd, gmgn: gmgnInfo(user) });
+      case "/api/settings": {
+        if (req.method !== "POST" || !String(req.headers["content-type"]).startsWith("application/json")) return send(res, 400, { error: "POST JSON" });
+        const j = JSON.parse(await body(req));
+        const list = (v: unknown) => [...new Set(String(v ?? "").split(/[\s,]+/).filter(Boolean))];
+        const wallets = list(j.wallets), copied = list(j.copied);
+        const bad = [...wallets, ...copied].filter((w) => !isAddress(w));
+        if (bad.length) return send(res, 400, { error: `not a Solana address: ${bad.join(", ")}` });
+        if (wallets.length > 10 || copied.length > 50) return send(res, 400, { error: "at most 10 own wallets and 50 copied wallets" });
+        const tgChatId = String(j.tgChatId ?? "").trim();
+        if (tgChatId && !/^-?\d{4,20}$/.test(tgChatId)) return send(res, 400, { error: "Telegram chat id is a number" });
+        const gmgnKey = String(j.gmgnKey ?? "").trim();
+        if (gmgnKey && !/^[\w.-]{8,256}$/.test(gmgnKey)) return send(res, 400, { error: "That does not look like a GMGN API key" });
+        let warning = "";
+        if (gmgnKey) {
+          // check the key before saving it: a wrong key would only show up later as an error on the wallets page
+          const err = await gmgnApi(gmgnKey, "/v1/user/info").then(() => null, (e: Error) => e);
+          if (err instanceof GmgnError && !err.code.startsWith("RATE_LIMIT")) return send(res, 400, { error: `GMGN did not accept this key (${err.message.replace(/^GMGN: /, "")})` });
+          if (err) warning = "GMGN key saved, but GMGN could not be reached to check it right now.";
+        }
+        const s: Settings = { wallets, copied, tgChatId };
+        const newCopied = copied.some((w) => !engine.settings[user].copied.includes(w));
+        engine.saveSettings(user, s);
+        followCopied();
+        if (newCopied) sampleSol();
+        if (gmgnKey) engine.setGmgnKey(user, gmgnKey);
+        else if (j.gmgnRemove === true) engine.setGmgnKey(user, null);
+        if (gmgnKey || newCopied) void engine.refreshGmgn(user);
+        if (warning) return send(res, 200, { settings: s, gmgn: gmgnInfo(user), warning });
+        if (tgChatId && tgToken) {
+          const r = await tgCall(tgToken, "sendMessage", { chat_id: tgChatId, text: "✅ PumpBot website alerts will arrive here." }).catch(() => null);
+          if (!r?.ok) return send(res, 200, { settings: s, gmgn: gmgnInfo(user), warning: "Saved, but the Telegram test message failed. Open the bot in Telegram and press Start first." });
+        }
+        return send(res, 200, { settings: s, gmgn: gmgnInfo(user) });
+      }
+      case "/api/positions": {
+        const all = engine.positions(user); // sorted by value; names only for the top ones (one RPC call each)
+        const positions = [...(await Promise.all(all.slice(0, 60).map(named))), ...all.slice(60)];
+        const wallets = engine.settings[user].wallets.map((w) => ({ wallet: w, at: engine.holdings.get(w)?.at ?? 0, error: engine.holdings.get(w)?.error ?? null }));
+        const results = await Promise.all(engine.resultsOf(user).slice(0, 30).map(named));
+        return send(res, 200, { positions, wallets, results, alerts: engine.alertsFor(user, Number(url.searchParams.get("since") ?? 0)), solUsd: engine.solUsd });
+      }
+      case "/api/wallets": {
+        const wallets = await Promise.all(engine.walletsOf(user).map(async (w) => ({ ...w, tokens: await Promise.all(w.tokens.map(named)) })));
+        return send(res, 200, { wallets, gmgn: engine.gmgnStatus(user) });
+      }
+      case "/api/token": {
+        const mint = (url.searchParams.get("mint") ?? "").trim();
+        if (!isAddress(mint)) return send(res, 400, { error: "not a Solana address" });
+        // follow a migrated token's pool for a while so the next check is live
+        const pool = poolForMint(mint);
+        if (!poolMint.has(pool)) poolMint.set(pool, mint), mentions.add(pool), setTimeout(() => !heldPools.has(pool) && mentions.remove(pool), 30 * 60_000).unref();
+        const r = engine.check(mint);
+        if (!r) {
+          const meta = await nameOf(mint);
+          return send(res, 200, { mint, unknown: true, name: meta?.name ?? "", symbol: meta?.symbol ?? "" });
+        }
+        return send(res, 200, await named(r));
+      }
+      case "/api/bigwallets": {
+        const mint = (url.searchParams.get("mint") ?? "").trim();
+        if (!isAddress(mint)) return send(res, 400, { error: "not a Solana address" });
+        const tok = engine.book.get(mint);
+        return send(res, 200, { mint, symbol: tok?.symbol ?? "", name: tok?.name ?? "", hasKey: engine.hasGmgnKey(user), ...(await engine.bigWallets(user, mint)) });
+      }
+      case "/api/bot":
+        res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+        return void res.end(await bot());
+    }
+    send(res, 404, { error: "unknown" });
+  }
+
+  function gmgnInfo(user: string) {
+    return { set: engine.hasGmgnKey(user), hint: engine.gmgnKeyHint(user), createUrl: gmgnCreateUrl() };
+  }
+
+  const port = Number(env("WEB_PORT", "8090"));
+  const host = env("WEB_HOST", "0.0.0.0");
+  server.listen(port, host, () => log.info(`web: http://${host}:${port} for ${auth.names.join(", ")}`));
+
+  const stop = () => process.exit(0);
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+}
+
+/**
+ * GMGN's key form, pre-filled with the public half of a fresh Ed25519 pair. GMGN needs a public key
+ * to create an API key; the private half is thrown away, so a key made this way can only read data.
+ */
+function gmgnCreateUrl(): string {
+  const pem = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString().trim();
+  return `https://gmgn.ai/ai/generateapi?pbk=${encodeURIComponent(pem)}`;
+}
+
+// icons and the manifest ("add to home screen"); public, so the login page has them too
+const png = (n: number) => ({ type: "image/png", body: readFileSync(join(__dirname, `icon-${n}.png`)) });
+const ASSETS: Record<string, { type: string; body: string | Buffer }> = {
+  "/favicon.svg": { type: "image/svg+xml", body: ICON_SVG },
+  "/favicon.ico": png(180),
+  "/apple-touch-icon.png": png(180),
+  "/icon-512.png": png(512),
+  "/manifest.webmanifest": {
+    type: "application/manifest+json",
+    body: JSON.stringify({
+      name: "PumpBot Desk", short_name: "PumpDesk", start_url: "/", display: "standalone", background_color: "#0b0d12", theme_color: "#0b0d12",
+      icons: [{ src: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" }, { src: "/icon-512.png", sizes: "512x512", type: "image/png" }],
+    }),
+  },
+};
+
+function body(req: IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let s = "";
+    req.on("data", (c) => {
+      s += c;
+      if (s.length > 100_000) req.destroy(new Error("body too large"));
+    });
+    req.on("end", () => resolve(s));
+    req.on("error", reject);
+  });
+}
+
+function send(res: ServerResponse, status: number, data: unknown): void {
+  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+  res.end(JSON.stringify(data, (_k, v) => (typeof v === "number" && !Number.isFinite(v) ? null : v)));
+}
+
+function html(res: ServerResponse, status: number, page: string): void {
+  res.writeHead(status, {
+    "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
+    "x-frame-options": "DENY", "referrer-policy": "no-referrer",
+    "content-security-policy": "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; form-action 'self'; frame-ancestors 'none'",
+  });
+  res.end(page);
+}
+
+main().catch((e) => {
+  log.warn(`web: ${e.message}`);
+  process.exit(1);
+});

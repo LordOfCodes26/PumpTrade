@@ -1,0 +1,22 @@
+# systemd unit for Caddy in front of the website: HTTPS for pumpdesk.duckdns.org (deploy/Caddyfile).
+# Install: sudo cp deploy/pumpcaddy.service /etc/systemd/system/ && sudo systemctl daemon-reload
+#          && sudo systemctl enable --now pumpcaddy
+[Unit]
+Description=Caddy HTTPS proxy for the PumpBot website
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/PumpBot
+# the certificates live under HOME (~/.local/share/caddy), where the hand-started Caddy put them
+Environment=HOME=/root
+ExecStart=/root/caddy/caddy run --config deploy/Caddyfile
+ExecReload=/root/caddy/caddy reload --config deploy/Caddyfile
+Restart=always
+RestartSec=10
+StandardOutput=append:/root/PumpBot/data/caddy.log
+StandardError=append:/root/PumpBot/data/caddy.log
+
+[Install]
+WantedBy=multi-user.target

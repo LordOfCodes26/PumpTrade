@@ -1,0 +1,20 @@
+# systemd unit for the private website (src/web): positions, sell signals, copied wallets.
+# Install: sudo cp deploy/pumpweb.service /etc/systemd/system/ && sudo systemctl daemon-reload
+#          && sudo systemctl enable --now pumpweb
+# Needs WEB_USERS in .env. Separate from the paper bot: restarting one never touches the other.
+[Unit]
+Description=PumpBot website
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/PumpBot
+ExecStart=/usr/bin/node --require ./node_modules/tsx/dist/preflight.cjs --import file:///root/PumpBot/node_modules/tsx/dist/loader.mjs src/web/main.ts
+Restart=always
+RestartSec=10
+StandardOutput=append:/root/PumpBot/data/web.log
+StandardError=append:/root/PumpBot/data/web.log
+
+[Install]
+WantedBy=multi-user.target

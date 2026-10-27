@@ -1,0 +1,557 @@
+// The website's two pages: the login form and the app (one page, tabs, polls the JSON API).
+
+const STYLE = /* css */ `
+:root{--bg:#0b0d12;--bg2:#10131a;--card:#141821;--card2:#1a1f2b;--ink:#e9ecf2;--mute:#8a93a6;--faint:#5c6577;--line:#232937;--line2:#2c3344;
+--up:#22c55e;--up-bg:#22c55e1a;--down:#f04f5a;--down-bg:#f04f5a1f;--warn:#f5a524;--warn-bg:#f5a5241f;--accent:#8b7cff;--accent2:#5ad1ff;--accent-bg:#8b7cff22;
+--shadow:0 1px 0 #ffffff08 inset,0 8px 30px #00000059;color-scheme:dark}
+@media (prefers-color-scheme:light){:root{--bg:#f3f4f8;--bg2:#eceef4;--card:#fff;--card2:#f6f7fb;--ink:#141821;--mute:#5d6678;--faint:#9aa2b2;--line:#e3e6ee;--line2:#d6dae4;
+--up:#0f9d58;--up-bg:#0f9d5814;--down:#d93a45;--down-bg:#d93a4514;--warn:#b7791f;--warn-bg:#b7791f17;--accent:#5b4ee6;--accent2:#0b8bd1;--accent-bg:#5b4ee614;
+--shadow:0 1px 2px #0000000d,0 6px 20px #0000000a;color-scheme:light}}
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+button,input,textarea{font:inherit;color:inherit}
+.num{font-variant-numeric:tabular-nums}.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+.mute{color:var(--mute)}.faint{color:var(--faint)}.up{color:var(--up)}.down{color:var(--down)}.warnc{color:var(--warn)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:34px;padding:0 14px;border-radius:9px;border:1px solid var(--line2);background:var(--card2);color:var(--ink);cursor:pointer;text-decoration:none!important;white-space:nowrap;font-weight:500;transition:background .15s,border-color .15s,transform .05s}
+.btn:hover{border-color:var(--faint)}.btn:active{transform:translateY(1px)}
+.btn.primary{background:linear-gradient(135deg,var(--accent),#6a5cff);border-color:transparent;color:#fff}
+.btn.sell{background:var(--down);border-color:transparent;color:#fff;font-weight:650;letter-spacing:.2px;box-shadow:0 4px 14px var(--down-bg)}.btn.sell:hover{filter:brightness(1.08)}
+.btn.ghost{background:transparent;border-color:transparent;color:var(--mute);padding:0 10px}.btn.ghost:hover{background:var(--card2);color:var(--ink)}
+.btn.sm{height:28px;padding:0 10px;font-size:12px;border-radius:8px}
+input,textarea{width:100%;background:var(--bg2);border:1px solid var(--line2);border-radius:10px;padding:10px 12px;outline:none;transition:border-color .15s,box-shadow .15s}
+input:focus,textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-bg)}
+textarea{min-height:96px;resize:vertical;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px;box-shadow:var(--shadow)}
+.logo{width:28px;height:28px;flex:none;display:block}
+.pill{display:inline-flex;align-items:center;gap:5px;border-radius:999px;padding:2px 9px;font-size:12px;font-weight:500;background:var(--card2);color:var(--mute);border:1px solid var(--line);margin:2px 5px 2px 0;white-space:nowrap}
+.pill.high{background:var(--down-bg);color:var(--down);border-color:transparent;font-weight:600}
+.pill.warn{background:var(--warn-bg);color:var(--warn);border-color:transparent}
+.pill.ok{background:var(--up-bg);color:var(--up);border-color:transparent}
+.pill.high::before,.pill.warn::before,.pill.ok::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+`;
+
+export const LOGIN = (msg: string) => `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><link rel="manifest" href="/manifest.webmanifest"><title>PumpBot Desk</title><style>${STYLE}
+body{min-height:100vh;display:grid;place-items:center;padding:16px;background:radial-gradient(1200px 600px at 20% -10%,var(--accent-bg),transparent 60%),radial-gradient(900px 500px at 110% 110%,#5ad1ff14,transparent 60%),var(--bg)}
+main{width:100%;max-width:380px;padding:28px}form{display:grid;gap:12px}
+.brand{display:flex;align-items:center;gap:10px;margin-bottom:6px}.brand b{font-size:18px}
+.btn{height:42px}
+</style></head><body><main class="card"><form method="post" action="/login">
+<div class="brand"><img class="logo" src="/favicon.svg" alt=""><b>PumpBot Desk</b></div>
+<p class="mute" style="margin:0 0 8px">Private trading desk. Log in to continue.</p>
+${msg ? `<p class="pill high" style="margin:0 0 4px;justify-self:start">${msg}</p>` : ""}
+<input name="user" placeholder="Name" autocomplete="username" required autofocus>
+<input name="password" type="password" placeholder="Password" autocomplete="current-password" required>
+<button class="btn primary" type="submit">Log in</button></form></main></body></html>`;
+
+export const APP = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0b0d12"><link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><link rel="manifest" href="/manifest.webmanifest"><title>PumpBot Desk</title><style>${STYLE}
+header{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--bg) 82%,transparent);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+.bar{max-width:1280px;margin:0 auto;padding:10px 16px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:15px}
+.live{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--mute);font-weight:500}
+.live i{width:7px;height:7px;border-radius:50%;background:var(--up);box-shadow:0 0 0 0 var(--up);animation:pulse 2s infinite}
+.live.off i{background:var(--down);animation:none}
+@keyframes pulse{0%{box-shadow:0 0 0 0 #22c55e66}70%{box-shadow:0 0 0 7px #22c55e00}100%{box-shadow:0 0 0 0 #22c55e00}}
+nav{display:flex;gap:2px;background:var(--bg2);border:1px solid var(--line);border-radius:11px;padding:3px;overflow-x:auto;scrollbar-width:none}
+nav::-webkit-scrollbar{display:none}
+nav button{border:0;background:none;height:30px;padding:0 12px;border-radius:8px;cursor:pointer;color:var(--mute);font-weight:500;white-space:nowrap}
+nav button:hover{color:var(--ink)}nav button.on{background:var(--card);color:var(--ink);box-shadow:0 1px 3px #0000002e}
+.right{margin-left:auto;display:flex;gap:6px;align-items:center}
+.avatar{width:30px;height:30px;border-radius:50%;background:var(--accent-bg);color:var(--accent);display:grid;place-items:center;font-weight:700;font-size:13px;text-transform:uppercase}
+@media (max-width:720px){.bar{gap:10px}nav{order:3;width:100%}.right .who,.live span,#sound span{display:none}.right .btn.ghost{padding:0 8px}}
+main{max-width:1280px;margin:0 auto;padding:18px 16px 40px}
+section,#wal,#botv{display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
+h2{font-size:14px;font-weight:650;margin:0;letter-spacing:.1px}
+.head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+@media (max-width:900px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.kpi{padding:14px 16px}.kpi .k{font-size:12px;color:var(--mute);font-weight:500}.kpi .v{font-size:24px;font-weight:700;letter-spacing:-.4px;margin-top:2px}.kpi .s{font-size:12px;color:var(--mute);margin-top:2px}
+@media (max-width:520px){.kpi .v{font-size:19px}}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:16px;align-items:start}
+@media (max-width:1050px){.layout{grid-template-columns:1fr}}
+.side{position:sticky;top:76px;max-height:calc(100vh - 96px);display:flex;flex-direction:column}
+@media (max-width:1050px){.side{position:static;max-height:none}}
+.pos{position:relative;display:grid;grid-template-columns:minmax(170px,1.4fr) repeat(4,minmax(78px,1fr)) auto;gap:12px;align-items:center;padding:14px 14px 12px 18px;border:1px solid var(--line);border-radius:12px;background:var(--card2);margin-top:10px;overflow:hidden}
+.pos::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--up)}
+.pos.warn::before{background:var(--warn)}.pos.hot::before{background:var(--down)}.pos.hot{border-color:color-mix(in srgb,var(--down) 45%,var(--line))}
+.tok{display:flex;gap:10px;align-items:center;min-width:0}
+.ava{width:36px;height:36px;border-radius:10px;display:grid;place-items:center;font-weight:700;font-size:13px;color:#fff;flex:none}
+.tok .t{min-width:0}.tok b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.tok .sub{font-size:12px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.copy{border:0;background:none;color:var(--faint);cursor:pointer;padding:0 2px;font-size:12px}.copy:hover{color:var(--ink)}
+.m .k{font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.5px;font-weight:600}.m .v{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.acts{display:flex;gap:6px;justify-content:flex-end;align-items:center}
+.sig{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;padding-top:8px;border-top:1px dashed var(--line)}
+@media (max-width:820px){.pos{grid-template-columns:repeat(2,minmax(0,1fr))}.tok{grid-column:1/-1}.acts{grid-column:1/-1;justify-content:stretch}.acts .sell{flex:1}}
+.dust{margin-top:12px;font-size:12px;color:var(--mute)}
+.empty{text-align:center;padding:34px 16px;color:var(--mute)}.empty b{display:block;color:var(--ink);font-size:15px;margin-bottom:4px}
+.feed{overflow-y:auto;margin:0 -18px -16px;padding:0 18px 12px}
+.al{display:grid;grid-template-columns:10px 1fr;gap:10px;padding:10px 0;border-top:1px solid var(--line)}.al:first-child{border-top:0}
+.al i{width:8px;height:8px;border-radius:50%;margin-top:6px;background:var(--warn)}.al.high i{background:var(--down);box-shadow:0 0 0 3px var(--down-bg)}
+.al .meta{font-size:12px;color:var(--faint)}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:9px 10px;border-top:1px solid var(--line);white-space:nowrap}
+th{color:var(--faint);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.5px;border-top:0}
+tbody tr:hover td{background:var(--card2)}td.r,th.r{text-align:right}
+.scroll{overflow-x:auto;margin:0 -18px;padding:0 18px}
+.side-b,.side-s{display:inline-block;font-size:11px;font-weight:700;padding:2px 7px;border-radius:6px;text-transform:uppercase;letter-spacing:.4px}
+.side-b{background:var(--up-bg);color:var(--up)}.side-s{background:var(--down-bg);color:var(--down)}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.stat{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:10px 12px}.stat .k{font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.5px;font-weight:600}.stat .v{font-weight:650;font-variant-numeric:tabular-nums;margin-top:2px}
+.verdict{display:flex;gap:12px;align-items:center;padding:12px 14px;border-radius:12px;margin:12px 0;font-weight:600}
+.verdict.high{background:var(--down-bg);color:var(--down)}.verdict.warn{background:var(--warn-bg);color:var(--warn)}.verdict.ok{background:var(--up-bg);color:var(--up)}
+.search{display:flex;gap:8px}.search input{height:44px;font-size:15px}.search .btn{height:44px;padding:0 20px}
+.strat{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px}
+.strat .card{padding:14px 16px}.bar2{height:6px;border-radius:99px;background:var(--bg2);overflow:hidden;margin-top:10px}.bar2 i{display:block;height:100%;border-radius:99px}
+.wh{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.wstats{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin:12px 0}
+.stat.bal{grid-column:span 2;display:flex;gap:14px;align-items:center;justify-content:space-between}.stat.bal .v{font-size:18px}
+.stat.bal .ch{font-size:12.5px;font-weight:600;margin-top:1px}.spark{flex:1 1 80px;min-width:60px;max-width:220px;height:40px}
+@media (max-width:520px){.stat.bal{grid-column:1/-1}}
+.form{display:grid;gap:18px;max-width:680px}
+label{display:grid;gap:6px;font-weight:600}label span{font-weight:400;color:var(--mute);font-size:12.5px}
+.note{display:flex;gap:10px;padding:12px 14px;border-radius:12px;background:var(--accent-bg);color:var(--ink);font-size:13px}
+#toast{position:fixed;right:16px;bottom:16px;left:16px;display:grid;gap:8px;justify-items:end;z-index:20;pointer-events:none}
+#toast div{pointer-events:auto;max-width:420px;width:100%;background:var(--card);border:1px solid var(--line2);border-left:4px solid var(--down);color:var(--ink);border-radius:12px;padding:12px 14px;box-shadow:0 12px 40px #00000073;cursor:pointer;animation:in .25s ease-out}
+#toast div.warn{border-left-color:var(--warn)}#toast small{display:block;color:var(--mute)}
+@keyframes in{from{transform:translateY(12px);opacity:0}to{transform:none;opacity:1}}
+dialog{width:min(760px,calc(100vw - 32px));max-height:calc(100vh - 48px);overflow:auto;background:var(--card);color:var(--ink);border:1px solid var(--line2);border-radius:16px;padding:18px 20px 20px;box-shadow:0 24px 80px #0000008c}
+dialog::backdrop{background:#05070bb3;backdrop-filter:blur(2px)}
+.dh{display:flex;align-items:center;justify-content:space-between;gap:12px}.dh b{font-size:15px}
+.pill.chk{cursor:pointer;font:inherit;font-size:12px;max-width:190px;overflow:hidden;text-overflow:ellipsis}.pill.chk:hover{filter:brightness(1.15)}
+.tsec h3{display:flex;gap:8px;align-items:center;font-size:12px;text-transform:uppercase;letter-spacing:.5px;color:var(--mute);margin:18px 0 2px}.tsec h3 span{color:var(--faint)}
+.trow{display:grid;grid-template-columns:minmax(0,1fr) 120px 210px;gap:14px;align-items:center;padding:11px 2px;border-top:1px solid var(--line)}.trow.s{grid-template-columns:minmax(0,1fr) 120px}
+.trow .tn{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.trow .sub{color:var(--mute);font-size:12.5px;margin-top:2px;white-space:normal}
+.tp{text-align:right;font-variant-numeric:tabular-nums}.pnl{font-weight:700}.pct{font-size:12px;font-weight:600;opacity:.85}.tc{text-align:right}
+.trow.s{padding:8px 2px}
+.cmp{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px 22px;align-items:center;font-size:12.5px;color:var(--mute)}.cmp b{color:var(--ink);font-weight:600}.cmp .pill{margin:0 8px 0 0}.warnc{color:var(--warn)}
+.tc{display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-end}.tc .pill{margin:0}.pill.big{cursor:pointer;font:inherit;font-size:12px}
+.bw{border-top:1px solid var(--line);padding:12px 0}.bwh{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center}.bwh .pill{margin:0 0 0 4px}
+.bwg{display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:10px;margin-top:8px;font-size:13px;align-items:end}.bwg .k{font-size:10.5px;color:var(--faint);text-transform:uppercase;letter-spacing:.5px;font-weight:600}
+@media (max-width:640px){.bwg{grid-template-columns:1fr 1fr}.bwg .r{text-align:left}}.trow.s .pnl{font-size:13.5px}
+.res{display:inline-block;font-size:10.5px;font-weight:800;letter-spacing:.5px;padding:1px 6px;border-radius:5px;margin-right:8px;vertical-align:1px}.res.win{background:var(--up-bg);color:var(--up)}.res.loss{background:var(--down-bg);color:var(--down)}
+.tsec h3 b{font-weight:700}
+details{margin-top:10px}summary{cursor:pointer;color:var(--accent);font-size:13px;font-weight:600;padding:8px 2px;list-style:none}summary::-webkit-details-marker{display:none}summary::before{content:"▸ "}details[open]>summary::before{content:"▾ "}
+@media (max-width:640px){.trow{grid-template-columns:minmax(0,1fr) auto}.tc{grid-column:1/-1;justify-content:flex-start;margin-top:-4px}}
+.toklink{color:inherit}.toklink:hover b{color:var(--accent);text-decoration:underline}
+.hidden{display:none!important}
+</style></head><body>
+<header><div class="bar">
+<div class="brand"><img class="logo" src="/favicon.svg" alt="">PumpBot Desk</div>
+<span id="live" class="live"><i></i><span>Live</span></span>
+<nav id="tabs"><button data-t="positions" class="on">Positions</button><button data-t="wallets">Copied wallets</button><button data-t="check">Check token</button><button data-t="bot">Paper bot</button><button data-t="settings">Settings</button></nav>
+<div class="right"><button id="sound" class="btn ghost" title="Sound on alerts"></button><span class="who mute" id="who"></span><div class="avatar" id="ava"></div>
+<form method="post" action="/logout"><button class="btn ghost" title="Log out">Log out</button></form></div>
+</div></header>
+<main>
+<section id="t-positions">
+  <div id="setup" class="note hidden"><span>👋</span><span><b>Start here:</b> add your copy-trade wallet and the wallets you copy in <a href="#" data-go="settings">Settings</a>. Public addresses only. Never paste a private key or seed phrase into any website.</span></div>
+  <div class="kpis">
+    <div class="card kpi"><div class="k">Portfolio value</div><div class="v num" id="k-val">—</div><div class="s num" id="k-usd">&nbsp;</div></div>
+    <div class="card kpi"><div class="k">P&amp;L (tracked)</div><div class="v num" id="k-pnl">—</div><div class="s" id="k-pnls">&nbsp;</div></div>
+    <div class="card kpi"><div class="k">Positions</div><div class="v num" id="k-n">—</div><div class="s" id="k-ns">&nbsp;</div></div>
+    <div class="card kpi"><div class="k">Need attention</div><div class="v num" id="k-hot">—</div><div class="s" id="k-hots">sell signals</div></div>
+  </div>
+  <div class="layout">
+    <div class="card"><div class="head"><h2>Positions</h2><span id="posinfo" class="mute" style="font-size:12px"></span></div>
+      <div class="faint" style="font-size:12px;margin-top:-6px">"Sell" opens the token on GMGN, where you sell with your copy-trade wallet. This site never trades by itself.</div>
+      <div id="pos"></div></div>
+    <div class="card side"><div class="head"><h2>Alerts</h2><span class="mute" id="acount" style="font-size:12px"></span></div>
+      <div class="feed" id="alerts"><div class="empty" style="padding:20px 0"><b>No alerts yet</b>You get one when a wallet you copy sells, the dev sells, or a token you hold is dumped.</div></div></div>
+  </div>
+</section>
+<section id="t-wallets" class="hidden"><div id="wal"></div></section>
+<section id="t-check" class="hidden"><div class="card"><div class="head"><h2>Check a token</h2></div>
+  <form id="checkf" class="search"><input id="mint" placeholder="Paste a token address (mint)" autocomplete="off"><button class="btn primary">Check</button></form>
+  <div id="chk"></div></div></section>
+<section id="t-bot" class="hidden"><div id="botv"></div></section>
+<section id="t-settings" class="hidden"><div class="card"><div class="head"><h2>Settings</h2></div><form id="setf" class="form">
+  <label>My wallets <span>Your copy-trade wallet address(es), one per line. Public address only.</span><textarea id="s-w" spellcheck="false"></textarea></label>
+  <label>Wallets I copy <span>The wallets your copy trade follows. You get an alert when one of them sells a token you hold.</span><textarea id="s-c" spellcheck="false"></textarea></label>
+  <label>Telegram chat id <span>Optional. Alerts also go to Telegram: open the PumpBot Telegram bot, press Start, and get your id from @userinfobot.</span><input id="s-t" inputmode="numeric" style="max-width:260px"></label>
+  <label>GMGN API key <span>Optional, your own key. Shows each copied wallet's profit and win rate from GMGN. <a id="g-new" href="https://gmgn.ai/ai" target="_blank" rel="noopener">Create a key on GMGN ↗</a> (log in, keep "Enable Trading" off, copy the key here). Saved on the server and never shown again.</span>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><input id="s-g" type="password" autocomplete="off" spellcheck="false" style="max-width:360px;font-weight:400"><button type="button" id="g-rm" class="btn ghost sm hidden">Remove key</button></div></label>
+  <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><button class="btn primary">Save settings</button><span id="setmsg"></span></div>
+  <div class="note"><span>🔒</span><span>This site is read-only. It only needs public addresses and can never move your funds.</span></div></form></div></section>
+</main><div id="toast"></div>
+<dialog id="dlg"><div class="dh"><b id="dlgt">Token check</b><button class="btn ghost sm" data-close title="Close">✕</button></div><div id="dlgb"></div></dialog>
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
+const sol = (x, d = 3) => x == null ? "—" : (+x).toFixed(d);
+const sgn = (x, d = 3) => x == null ? "—" : (x >= 0 ? "+" : "−") + Math.abs(x).toFixed(d);
+const cls = (x) => x == null ? "" : x >= 0 ? "up" : "down";
+const short = (a) => a.slice(0, 4) + "…" + a.slice(-4);
+const ago = (t) => { const s = (Date.now() - t) / 1000; return s < 60 ? Math.round(s) + "s" : s < 3600 ? Math.round(s / 60) + "m" : s < 86400 ? (s / 3600).toFixed(1) + "h" : Math.round(s / 86400) + "d"; };
+const dur = (s) => s < 3600 ? Math.round(s / 60) + "m" : s < 86400 ? (s / 3600).toFixed(1) + "h" : (s / 86400).toFixed(1) + "d";
+const fmtK = (x) => x >= 1e6 ? (x / 1e6).toFixed(2) + "M" : x >= 1e3 ? (x / 1e3).toFixed(1) + "K" : x.toFixed(0);
+let me = null, tab = "positions", lastAlert = 0, firstLoad = true, sound = false, unseen = 0;
+try { sound = localStorage.getItem("sound") === "1"; } catch {}
+const usd = (mcapSol) => me && me.solUsd && mcapSol != null ? "$" + fmtK(mcapSol * me.solUsd) : sol(mcapSol, 0) + " SOL";
+const solUsd = (x) => me && me.solUsd && x != null ? "≈ $" + (x * me.solUsd).toLocaleString(undefined, { maximumFractionDigits: 0 }) : "";
+const tokUrl = (mint) => me.links[0].url.replace("{mint}", mint);
+const ext = (href, label, c) => '<a class="' + c + '" target="_blank" rel="noopener noreferrer" href="' + esc(href) + '">' + label + "</a>";
+const sellBtns = (mint) => me.links.map((l, i) => ext(l.url.replace("{mint}", mint), i === 0 ? "Sell on " + esc(l.label) + " ↗" : esc(l.label), i === 0 ? "btn sell" : "btn sm")).join("");
+const pills = (sigs) => sigs.map((s) => '<span class="pill ' + s.level + '">' + esc(s.text) + "</span>").join("");
+// token avatar: initials on a color from the mint
+const ava = (sym, mint) => { let h = 0; for (const c of mint) h = (h * 31 + c.charCodeAt(0)) % 360; return '<div class="ava" style="background:linear-gradient(135deg,hsl(' + h + ' 65% 50%),hsl(' + ((h + 40) % 360) + ' 70% 40%))">' + esc((sym || "?").replace(/[^\\p{L}\\p{N}]/gu, "").slice(0, 2).toUpperCase() || "?") + "</div>"; };
+const copyBtn = (text) => '<button class="copy" title="Copy address" data-copy="' + esc(text) + '">⧉</button>';
+const level = (sigs) => sigs.some((x) => x.level === "high") ? "hot" : sigs.length ? "warn" : "";
+
+async function api(path, opt) {
+  const r = await fetch(path, opt);
+  if (r.status === 401) { location.reload(); throw new Error("logged out"); }
+  return r.json();
+}
+function setLive(ok) { $("#live").classList.toggle("off", !ok); $("#live span").textContent = ok ? "Live" : "Reconnecting"; }
+
+function show(t) {
+  tab = t;
+  for (const b of document.querySelectorAll("#tabs button")) b.classList.toggle("on", b.dataset.t === t);
+  for (const s of document.querySelectorAll("main > section")) s.classList.toggle("hidden", s.id !== "t-" + t);
+  for (const id of ["#wal", "#botv"]) if (!$(id).innerHTML) $(id).innerHTML = '<div class="card"><div class="empty">Loading…</div></div>';
+  tick();
+}
+$("#tabs").onclick = (e) => { const b = e.target.closest("button"); if (b && b.dataset.t) show(b.dataset.t); };
+document.addEventListener("click", (e) => {
+  const g = e.target.closest("[data-go]"); if (g) { e.preventDefault(); if ($("#dlg").open) $("#dlg").close(); show(g.dataset.go); return; }
+  const k = e.target.closest("[data-check]"); if (k) { $("#dlgt").textContent = "Token check"; $("#dlg").showModal(); check(k.dataset.check, $("#dlgb")); return; }
+  const bw = e.target.closest("[data-big]"); if (bw) { $("#dlgt").textContent = "Big wallets in this token"; $("#dlg").showModal(); bigWallets(bw.dataset.big); return; }
+  if (e.target.closest("[data-close]")) { $("#dlg").close(); return; }
+  if (e.target.id === "dlg") { // the backdrop counts as the dialog itself: close only outside its box
+    const r = e.target.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) $("#dlg").close();
+    return;
+  }
+  const c = e.target.closest("[data-copy]"); if (c) { copy(c.dataset.copy); c.textContent = "✓"; setTimeout(() => (c.textContent = "⧉"), 1200); }
+});
+function copy(text) {
+  // navigator.clipboard needs HTTPS; fall back to a hidden textarea
+  if (navigator.clipboard && window.isSecureContext) return void navigator.clipboard.writeText(text);
+  const t = document.createElement("textarea"); t.value = text; t.style.position = "fixed"; t.style.opacity = "0";
+  document.body.appendChild(t); t.select(); try { document.execCommand("copy"); } catch {} t.remove();
+}
+
+function setSound() { $("#sound").innerHTML = sound ? "🔔<span> Sound</span>" : "🔕<span> Muted</span>"; }
+$("#sound").onclick = () => { sound = !sound; try { localStorage.setItem("sound", sound ? "1" : "0"); } catch {} setSound(); if (sound) beep(); };
+let actx = null;
+function beep() {
+  try {
+    actx = actx || new AudioContext();
+    for (const [i, f] of [[0, 880], [1, 660], [2, 880]]) {
+      const o = actx.createOscillator(), g = actx.createGain();
+      o.frequency.value = f; o.connect(g); g.connect(actx.destination);
+      g.gain.setValueAtTime(0.15, actx.currentTime + i * 0.18); g.gain.setValueAtTime(0, actx.currentTime + i * 0.18 + 0.14);
+      o.start(actx.currentTime + i * 0.18); o.stop(actx.currentTime + i * 0.18 + 0.15);
+    }
+  } catch {}
+}
+function toast(a) {
+  const d = document.createElement("div");
+  d.className = a.level;
+  d.innerHTML = "<b>" + esc(a.symbol) + "</b> " + esc(a.text) + "<small>tap to dismiss</small>";
+  d.onclick = () => d.remove();
+  $("#toast").prepend(d);
+  setTimeout(() => d.remove(), 30000);
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { unseen = 0; document.title = "PumpBot Desk"; } });
+
+const alertLog = [];
+function onAlerts(list) {
+  if (!list.length) return;
+  lastAlert = list[list.length - 1].id;
+  alertLog.unshift(...list.slice().reverse());
+  alertLog.splice(100);
+  if (!firstLoad) {
+    for (const a of list) toast(a);
+    if (sound && list.some((a) => a.level === "high")) beep();
+    if (document.hidden) { unseen += list.length; document.title = "(" + unseen + ") 🚨 PumpBot Desk"; }
+  }
+  renderAlerts();
+}
+function renderAlerts() {
+  if (!alertLog.length) return;
+  $("#acount").textContent = alertLog.length + (alertLog.length === 100 ? "+" : "");
+  $("#alerts").innerHTML = alertLog.map((a) => '<div class="al ' + a.level + '"><i></i><div><div><b>' + esc(a.symbol) + "</b> " + esc(a.text) + '</div><div class="meta">' + ago(a.t) + ' ago · <a target="_blank" rel="noopener noreferrer" href="' + esc(tokUrl(a.mint)) + '">open ↗</a></div></div></div>').join("");
+}
+
+// under a position: the copied wallet's buy vs mine and whether it still holds; what selling all would get
+function cmpLine(p) {
+  const parts = [], L = p.leader, q = p.liquidity;
+  if (L) {
+    const st = L.position;
+    const pill = !st ? "" : st.status === "out" ? '<span class="pill high">copied wallet SOLD OUT</span>' : st.status === "partial" ? '<span class="pill warn">copied wallet sold ' + Math.round((1 - st.heldPct) * 100) + "%</span>" : '<span class="pill ok">copied wallet holding</span>';
+    const lag = p.entryMcap && L.entryMcap ? (p.entryMcap / L.entryMcap - 1) * 100 : null;
+    parts.push("<span>" + pill + "It bought at <b>" + usd(L.entryMcap) + "</b>" + (p.entryMcap ? " · you at <b>" + usd(p.entryMcap) + "</b>" +
+      (lag != null ? ' <span class="' + (lag > 15 ? "down" : "mute") + '" title="How much higher you bought than the copied wallet">(' + sgn(lag, 0) + "%)</span>" : "") : "") + "</span>");
+  } else parts.push('<span class="faint">No copied wallet trade seen in this token</span>');
+  if (q && q.sol != null) parts.push("<span>Liquidity <b>" + sol(q.sol, 1) + " SOL</b>" + (q.pool ? "" : " in curve") + " · selling all ≈ <b>" + sol(q.outSol, 3) + " SOL</b> " +
+    '<span class="' + (q.impactPct > 15 ? "down" : q.impactPct > 5 ? "warnc" : "mute") + '">(−' + q.impactPct.toFixed(1) + "% price impact)</span></span>");
+  else if (q) parts.push('<span class="faint">Liquidity loading…</span>');
+  return '<div class="cmp">' + parts.join("") + "</div>";
+}
+// my own ended positions (sold out after a buy the site saw)
+function myResults(R) {
+  if (!R || !R.length) return "";
+  const total = R.reduce((a, t) => a + t.position.pnlSol, 0), wins = R.filter((t) => t.position.pnlSol >= 0).length;
+  return '<div class="tsec"><h3>Your results <span>' + R.length + " ended · " + wins + " won · " + (R.length - wins) + ' lost · <b class="' + cls(total) + '">' + sgn(total, 2) + " SOL</b></span></h3>" +
+    R.slice(0, 5).map((t) => tokRow(t, false)).join("") + (R.length > 5 ? fold("myres", "Show " + (R.length - 5) + " more results", R.slice(5).map((t) => tokRow(t, false)).join("")) : "") + "</div>";
+}
+
+async function positions() {
+  const d = await api("/api/positions?since=" + lastAlert);
+  me.solUsd = d.solUsd;
+  onAlerts(d.alerts);
+  firstLoad = false;
+  $("#setup").classList.toggle("hidden", me.settings.wallets.length > 0 && me.settings.copied.length > 0);
+  const errs = d.wallets.filter((w) => w.error).map((w) => short(w.wallet) + ": " + w.error);
+  const oldest = d.wallets.length ? Math.min(...d.wallets.map((w) => w.at)) : 0;
+  // dead tokens (no price, or worth under 0.001 SOL) go on one line at the end
+  const dust = d.positions.filter((p) => !(p.valueSol >= 0.001));
+  const live = d.positions.filter((p) => p.valueSol >= 0.001);
+  const rank = (p) => (p.signals.some((x) => x.level === "high") ? 2 : p.signals.length ? 1 : 0);
+  live.sort((a, b) => rank(b) - rank(a) || b.valueSol - a.valueSol);
+  const total = live.reduce((a, p) => a + p.valueSol, 0);
+  const tracked = live.filter((p) => p.pnlSol != null);
+  const pnl = tracked.reduce((a, p) => a + p.pnlSol, 0);
+  const hot = live.filter((p) => rank(p) === 2).length;
+  $("#k-val").textContent = d.wallets.length ? sol(total) + " SOL" : "—";
+  $("#k-usd").textContent = solUsd(total) || " ";
+  $("#k-pnl").innerHTML = tracked.length ? '<span class="' + cls(pnl) + '">' + sgn(pnl) + " SOL</span>" : "—";
+  $("#k-pnls").textContent = tracked.length ? tracked.length + " of " + live.length + " positions tracked" : "for buys the site saw";
+  $("#k-n").textContent = d.wallets.length ? live.length : "—";
+  $("#k-ns").textContent = dust.length ? "+ " + dust.length + " dust" : d.wallets.length + " wallet" + (d.wallets.length === 1 ? "" : "s");
+  $("#k-hot").innerHTML = d.wallets.length ? '<span class="' + (hot ? "down" : "up") + '">' + hot + "</span>" : "—";
+  $("#posinfo").innerHTML = (oldest ? "balances " + ago(oldest) + " ago" : d.wallets.length ? "loading balances…" : "") + (errs.length ? ' · <span class="down">' + esc(errs.join("; ")) + "</span>" : "");
+  if (!d.wallets.length) { $("#pos").innerHTML = '<div class="empty"><b>No wallets yet</b>Add your copy-trade wallet in <a href="#" data-go="settings">Settings</a>.</div>'; return; }
+  if (!d.positions.length) { $("#pos").innerHTML = '<div class="empty"><b>No tokens right now</b>New buys from your copy trade show up here within ~20 s.</div>' + myResults(d.results); return; }
+  $("#pos").innerHTML = (live.length ? "" : '<div class="empty"><b>Nothing worth more than 0.001 SOL</b></div>') + live.map((p) => {
+    const s = p.summary;
+    const extra = (s && !s.live ? '<span class="pill">price may lag</span>' : "") + (!s ? '<span class="pill">waiting for trades</span>' : "");
+    return '<div class="pos ' + level(p.signals) + '">' +
+      '<div class="tok">' + ava(p.symbol, p.mint) + '<div class="t"><b>' + esc(p.symbol) + '</b><div class="sub">' + esc(p.name || short(p.mint)) + " " + copyBtn(p.mint) +
+        (s && s.ageMs != null ? " · " + dur(s.ageMs / 1000) : "") + (me.settings.wallets.length > 1 ? " · " + short(p.wallet) : "") + "</div></div></div>" +
+      '<div class="m"><div class="k">Value</div><div class="v">' + sol(p.valueSol) + ' <span class="faint">SOL</span></div></div>' +
+      '<div class="m"><div class="k">P&amp;L</div><div class="v ' + cls(p.pnlSol) + '">' + (p.pnlSol == null ? '<span class="faint" title="Bought before the site saw it">—</span>' : sgn(p.pnlPct, 0) + "%") + "</div></div>" +
+      '<div class="m"><div class="k">Mcap · 5m</div><div class="v">' + usd(p.mcap) + (s && s.change5m != null ? ' <span class="' + cls(s.change5m) + '">' + sgn(s.change5m * 100, 0) + "%</span>" : "") + "</div></div>" +
+      '<div class="m"><div class="k">Flow 60s</div><div class="v ' + (s ? cls(s.net60s) : "") + '">' + (s ? sgn(s.net60s, 2) : "—") + "</div></div>" +
+      '<div class="acts">' + ext(tokUrl(p.mint), "Sell on " + esc(me.links[0].label) + " ↗", "btn sell") + "</div>" +
+      cmpLine(p) +
+      '<div class="sig">' + (p.signals.length ? pills(p.signals) : '<span class="pill ok">no sell signals</span>') + extra +
+        '<span style="margin-left:auto;display:flex;gap:4px">' + me.links.slice(1).map((l) => ext(l.url.replace("{mint}", p.mint), esc(l.label), "btn ghost sm")).join("") + "</span></div></div>";
+  }).join("") + (dust.length ? '<div class="dust">' + dust.length + " dust / no price: " + dust.slice(0, 40).map((p) => ext(tokUrl(p.mint), esc(p.symbol), "")).join(", ") + (dust.length > 40 ? " …" : "") + "</div>" : "") + myResults(d.results);
+}
+
+// small line chart of SOL balance samples, green when it ends higher than it started
+function spark(series) {
+  if (!series || series.length < 2) return "";
+  const lo = Math.min(...series), hi = Math.max(...series), span = hi - lo || 1, n = series.length - 1;
+  const pts = series.map((v, i) => (i / n * 200).toFixed(1) + "," + (36 - (v - lo) / span * 32).toFixed(1)).join(" ");
+  const c = series[n] >= series[0] ? "var(--up)" : "var(--down)";
+  return '<svg class="spark" viewBox="0 0 200 40" preserveAspectRatio="none"><polyline points="' + pts + '" fill="none" stroke="' + c + '" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/></svg>';
+}
+function balanceTile(b) {
+  if (!b) return '<div class="stat bal"><div><div class="k">SOL balance</div><div class="v faint">loading…</div></div></div>';
+  const pct = b.sol - b.change > 0 ? (b.change / (b.sol - b.change)) * 100 : null;
+  const span = Date.now() - b.since >= 86400000 - 600000 ? "24h" : "since " + ago(b.since) + " ago";
+  return '<div class="stat bal"><div><div class="k">SOL balance</div><div class="v">' + sol(b.sol) + ' <span class="faint" style="font-size:12px">SOL</span></div>' +
+    '<div class="ch ' + cls(b.change) + '">' + sgn(b.change) + (pct != null ? " (" + sgn(pct, 1) + "%)" : "") + ' <span class="faint" style="font-weight:500">' + span + "</span></div></div>" + spark(b.series) + "</div>";
+}
+
+// GMGN tiles: profit 7d / 30d, win rate, open profit (the user's own GMGN key)
+function gmgnTiles(g, st) {
+  if (!g) return "";
+  const money = (v) => '<span class="' + cls(v) + '">' + (v < 0 ? "−$" : "+$") + Math.abs(v).toLocaleString("en-US", { maximumFractionDigits: 0 }) + "</span>";
+  const prof = (k, x) => x ? st(k, money(x.realized) + (x.pnl != null ? ' <span class="faint" style="font-size:12px">' + sgn(x.pnl * 100, 0) + "%</span>" : "")) : "";
+  const a = g.d7 || g.d30;
+  return prof("GMGN 7d profit", g.d7) + prof("GMGN 30d profit", g.d30) +
+    (a && a.winRate != null ? st("GMGN win rate 7d", Math.round(a.winRate * 100) + '% <span class="faint" style="font-size:12px">' + a.buys + "B / " + a.sells + "S</span>") : "") +
+    (a ? st("GMGN open profit", money(a.unrealized)) : "");
+}
+function gmgnNote(s) {
+  if (!s.set) return '<div class="note"><span>🔑</span><span>Add your own <b>GMGN API key</b> in <a href="#" data-go="settings">Settings</a> to see each wallet’s profit and win rate from GMGN.</span></div>';
+  if (s.error) return '<div class="note"><span>⚠️</span><span>GMGN: ' + esc(s.error) + (s.at ? " · showing data from " + ago(s.at) + " ago" : "") + "</span></div>";
+  if (!s.at) return '<div class="note"><span>⏳</span><span>Loading GMGN data…</span></div>';
+  return "";
+}
+
+// one row per token: name, when / how much, profit, and (while held) the check
+function tokRow(t, held) {
+  const p = t.position;
+  const pnl = p && p.pnlSol != null ? '<div class="pnl ' + cls(p.pnlSol) + '">' + sgn(p.pnlSol, 2) + " SOL</div>" + (p.pnlPct != null ? '<div class="pct ' + cls(p.pnlSol) + '">' + sgn(p.pnlPct, 0) + "%</div>" : "") : '<div class="faint">—</div>';
+  const sub = held
+    ? ["bought " + sol(p.buySol, 2) + " SOL", ago(t.firstT) + " ago", p.status === "partial" ? "sold " + Math.round((1 - p.heldPct) * 100) + "%" : ""].filter(Boolean).join(" · ")
+    : "bought " + sol(p.buySol, 2) + " SOL · held " + ((t.lastT - t.firstT) < 60000 ? Math.round((t.lastT - t.firstT) / 1000) + "s" : dur((t.lastT - t.firstT) / 1000)) + " · ended " + ago(t.lastT) + " ago";
+  const res = held ? "" : p.pnlSol >= 0 ? '<span class="res win">WIN</span>' : '<span class="res loss">LOSS</span>';
+  return '<div class="trow' + (held ? "" : " s") + '"><div class="tn">' + res + ext(tokUrl(t.mint), "<b>" + esc(t.symbol) + '</b> <span class="faint">' + esc((t.name || "").slice(0, 28)) + "</span>", "toklink") +
+    '<div class="sub">' + sub + '</div></div><div class="tp">' + pnl + "</div>" + (held ? '<div class="tc">' + bigBtn(t) + checkPill(t) + "</div>" : "") + "</div>";
+}
+function bigBtn(t) {
+  const b = t.big || { n: 0, smart: 0 };
+  const label = b.n ? b.n + " big" + (b.smart ? " · " + b.smart + " smart" : "") : "big wallets";
+  return '<button class="pill big' + (b.smart ? " ok" : "") + '" data-big="' + esc(t.mint) + '" title="Smart wallets and large holders in this token">🐋 ' + label + "</button>";
+}
+
+const TAGS = { smart: ["smart wallet", "ok"], profitable: ["profitable", ""], renowned: ["KOL", "ok"], kol: ["KOL", "ok"], dev: ["dev", "high"], creator: ["dev", "high"],
+  bundler: ["bundler", "warn"], sniper: ["sniper", "warn"], rat_trader: ["insider", "high"], fresh_wallet: ["fresh wallet", "warn"], whale: ["whale", ""], paper_hands: ["paper hands", ""] };
+const bigTries = {};
+async function bigWallets(mint, again) {
+  const el = $("#dlgb");
+  if (!again) { bigTries[mint] = 0; el.dataset.mint = mint; el.innerHTML = '<div class="empty">Loading…</div>'; }
+  const d = await api("/api/bigwallets?mint=" + encodeURIComponent(mint));
+  if (d.error) { el.innerHTML = '<div class="verdict high">' + esc(d.error) + "</div>"; return; }
+  const gm = d.source === "gmgn";
+  const money = (u, sl, signed) => u != null ? (signed ? (u < 0 ? "−$" : "+$") : "$") + fmtK(Math.abs(u)) : sl != null ? (signed ? sgn(sl, 2) : sol(sl, 2)) + " SOL" : "—";
+  const rows = d.wallets.map((w) => {
+    const tags = w.tags.map((t) => TAGS[t]).filter(Boolean).filter((x, i, a) => a.findIndex((y) => y[0] === x[0]) === i)
+      .map(([l, c]) => '<span class="pill ' + c + '">' + l + "</span>").join("") + (w.mine ? '<span class="pill">your wallet</span>' : "");
+    const acct = w.accountUsd != null ? ' <span class="mute">· account $' + fmtK(w.accountUsd) + "</span>" : ' <span class="faint">· account …</span>';
+    const who = (w.name ? "<b>" + esc(w.name) + "</b> " : "") + '<span class="mono' + (w.name ? " faint" : "") + '">' + short(w.wallet) + "</span> " + copyBtn(w.wallet) +
+      (w.twitter ? " " + ext("https://x.com/" + encodeURIComponent(w.twitter), "@" + esc(w.twitter), "") : "") + acct;
+    const pnl = w.pnlUsd != null || w.pnlSol != null
+      ? '<span class="' + cls(w.pnlUsd != null ? w.pnlUsd : w.pnlSol) + '">' + money(w.pnlUsd, w.pnlSol, true) + (w.pnlPct != null ? " (" + sgn(w.pnlPct, 0) + "%)" : "") + "</span>" : '<span class="faint">—</span>';
+    const bought = w.boughtMcapUsd != null ? "$" + fmtK(w.boughtMcapUsd) : w.boughtMcapSol != null ? usd(w.boughtMcapSol) : '<span class="faint">before we watched</span>';
+    return '<div class="bw"><div class="bwh"><div class="who">' + who + "</div><div>" + tags + "</div></div>" +
+      '<div class="bwg"><div><div class="k">Holds</div><b>' + w.pct.toFixed(2) + '%</b> <span class="mute">' + money(w.valueUsd, w.valueSol) + "</span></div>" +
+      '<div><div class="k">Bought at mcap</div><b>' + bought + "</b>" + (w.soldPct != null && w.soldPct >= 1 ? ' <span class="mute">· sold ' + Math.round(w.soldPct) + "%</span>" : "") + "</div>" +
+      '<div><div class="k">Profit</div><b>' + pnl + "</b></div>" +
+      '<div class="r">' + ext("https://pump.fun/profile/" + w.wallet, "pump.fun ↗", "") + " " + ext("https://gmgn.ai/sol/address/" + w.wallet, "GMGN ↗", "") + "</div></div></div>";
+  }).join("");
+  // account balances are read in the background: look again shortly while some are still unknown
+  if (d.wallets.some((w) => w.accountUsd == null) && (bigTries[mint] = (bigTries[mint] || 0) + 1) <= 4)
+    setTimeout(() => { if ($("#dlg").open && $("#dlgb").dataset.mint === mint) bigWallets(mint, true); }, 3000);
+  el.dataset.mint = mint;
+  el.innerHTML = '<div class="sub" style="margin:4px 0 10px"><b>' + esc(d.symbol || short(mint)) + "</b> " + esc(d.name || "") + " · " + d.wallets.length + " wallets · data: " +
+    (gm ? "GMGN" : "trades this site saw (last 24 h)") + "</div>" +
+    (d.note ? '<div class="note" style="margin-bottom:10px"><span>⚠️</span><span>' + esc(d.note) + "</span></div>" : "") +
+    (!d.hasKey ? '<div class="note" style="margin-bottom:10px"><span>🔑</span><span>Add your <b>GMGN API key</b> in <a href="#" data-go="settings" data-close>Settings</a> for wallet names, X handles and buys from before the site was watching. Usernames: tap <b>pump.fun ↗</b>.</span></div>' : "") +
+    (rows || '<div class="empty">No smart wallets or holders with 1%+ found.</div>') +
+    '<div class="faint" style="font-size:12px;margin-top:10px">Smart wallet = profitable (made 2+ SOL in the last 7 days) and $10K+ in the account (SOL balance).</div>';
+}
+
+// <details> stay open across the 3-second redraws
+const opened = new Set();
+document.addEventListener("toggle", (e) => { const k = e.target.dataset && e.target.dataset.k; if (k) e.target.open ? opened.add(k) : opened.delete(k); }, true);
+const fold = (k, label, inner) => '<details data-k="' + k + '"' + (opened.has(k) ? " open" : "") + "><summary>" + label + "</summary>" + inner + "</details>";
+
+// the token check's verdict on a trade row; click it for the full check
+function checkPill(t) {
+  const sigs = t.signals, lv = sigs ? level(sigs) : null;
+  const [c, text] = !sigs ? ["", "no data"] : lv === "hot" ? ["high", sigs.find((x) => x.level === "high").text] : lv ? ["warn", sigs[0].text] : ["ok", "no warnings"];
+  const title = sigs && sigs.length ? sigs.map((x) => x.text).join(", ") : "Open the token check";
+  return '<button class="pill chk ' + c + '" data-check="' + esc(t.mint) + '" title="' + esc(title) + '">' + esc(text) + (sigs && sigs.length > 1 ? " +" + (sigs.length - 1) : "") + "</button>";
+}
+
+async function wallets() {
+  const d = await api("/api/wallets");
+  if (!d.wallets.length) { $("#wal").innerHTML = '<div class="card"><div class="empty"><b>No copied wallets</b>Add the wallets you copy in <a href="#" data-go="settings">Settings</a>.</div></div>'; return; }
+  $("#wal").innerHTML = gmgnNote(d.gmgn) + d.wallets.map((w) => {
+    const st = (k, v) => '<div class="stat"><div class="k">' + k + '</div><div class="v">' + v + "</div></div>";
+    const score = w.score ? st("7-day PnL", '<span class="' + cls(w.score.pnl) + '">' + sgn(w.score.pnl, 1) + " SOL</span>") + st("Win rate", Math.round(w.score.winRate * 100) + "% of " + w.score.closed) + st("Flips < 60s", Math.round(w.score.flip * 100) + "%") : "";
+    const held = w.tokens.filter((t) => t.position && (t.position.status === "holding" || t.position.status === "partial"));
+    // ended positions: sold out after a buy we saw (a sell without its buy has no result)
+    const ended = w.tokens.filter((t) => t.position && t.position.status === "out");
+    const total = ended.reduce((a, t) => a + t.position.pnlSol, 0), wins = ended.filter((t) => t.position.pnlSol >= 0).length;
+    const lists = '<div class="tsec"><h3>Holding now <span>' + held.length + "</span></h3>" + (held.length ? held.slice(0, 8).map((t) => tokRow(t, true)).join("") +
+      (held.length > 8 ? fold("held:" + w.wallet, "Show " + (held.length - 8) + " more", held.slice(8).map((t) => tokRow(t, true)).join("")) : "") : '<div class="empty">Holds nothing we saw it buy.</div>') + "</div>" +
+      (ended.length ? '<div class="tsec"><h3>Results <span>' + ended.length + " ended · " + wins + " won · " + (ended.length - wins) + ' lost · <b class="' + cls(total) + '">' + sgn(total, 2) + " SOL</b></span></h3>" +
+        ended.slice(0, 3).map((t) => tokRow(t, false)).join("") +
+        (ended.length > 3 ? fold("ended:" + w.wallet, "Show " + (ended.length - 3) + " more results", ended.slice(3).map((t) => tokRow(t, false)).join("")) : "") + "</div>" : "");
+    return '<div class="card"><div class="wh"><div class="tok">' + ava(w.wallet.slice(0, 2), w.wallet) + '<div class="t"><b class="mono" style="font-size:13px">' + short(w.wallet) + " " + copyBtn(w.wallet) + '</b><div class="sub">' + (w.smart ? '<span class="pill ok">smart wallet</span>' : w.score ? '<span class="pill">profitable · under $10K</span>' : '<span class="pill">not a smart wallet</span>') +
+      (w.gmgn ? w.gmgn.tags.map((t) => ' <span class="pill">' + esc(t.replace(/_/g, " ")) + "</span>").join("") + (w.gmgn.twitter ? " " + ext("https://x.com/" + encodeURIComponent(w.gmgn.twitter), "@" + esc(w.gmgn.twitter), "") : "") : "") + "</div></div></div>" +
+      ext("https://gmgn.ai/sol/address/" + w.wallet, "GMGN ↗", "btn sm") + "</div>" +
+      '<div class="wstats">' + balanceTile(w.balance) + st("Buys 24h", w.buys24h) + st("Sells 24h", w.sells24h) + st("Net 24h", '<span class="' + cls(w.net24h) + '">' + sgn(w.net24h, 2) + " SOL</span>") + st("Holding now", held.length) + gmgnTiles(w.gmgn, st) + score + "</div>" +
+      (w.tokens.length ? lists : '<div class="empty">No trades seen in the last 24 h.</div>') + "</div>";
+  }).join("");
+}
+
+async function check(mint, el = $("#chk")) {
+  el.innerHTML = '<div class="empty">Checking…</div>';
+  const d = await api("/api/token?mint=" + encodeURIComponent(mint));
+  if (d.error) { el.innerHTML = '<div class="verdict high">' + esc(d.error) + "</div>"; return; }
+  const title = '<div class="tok" style="margin-top:16px">' + ava(d.symbol, d.mint) + '<div class="t"><b>' + esc(d.symbol || short(d.mint)) + '</b><div class="sub">' + esc(d.name) + " · <span class=mono>" + short(d.mint) + "</span> " + copyBtn(d.mint) + "</div></div></div>";
+  if (d.unknown) { el.innerHTML = title + '<div class="verdict warn">No trades seen in the last 24 hours. If it migrated, check again in a minute: its pool is followed now.</div><div style="display:flex;gap:8px;flex-wrap:wrap">' + sellBtns(d.mint) + "</div>"; return; }
+  const s = d.summary, lv = level(d.signals);
+  const verdict = lv === "hot" ? '<div class="verdict high">⚠ High risk: ' + esc(d.signals.filter((x) => x.level === "high").map((x) => x.text).join(", ")) + "</div>"
+    : lv ? '<div class="verdict warn">Caution: ' + esc(d.signals.map((x) => x.text).join(", ")) + "</div>" : '<div class="verdict ok">✓ No warning signs right now</div>';
+  const st = (k, v) => '<div class="stat"><div class="k">' + k + '</div><div class="v">' + v + "</div></div>";
+  el.innerHTML = title + verdict +
+    '<div class="stats">' + st("Market cap", usd(s.mcap)) + st("High", usd(s.ath)) + st("Curve", s.migrated ? "migrated" : Math.round(s.progress * 100) + "%") +
+    st("5m / 1h", (s.change5m == null ? "—" : '<span class="' + cls(s.change5m) + '">' + sgn(s.change5m * 100, 0) + "%</span>") + " / " + (s.change1h == null ? "—" : '<span class="' + cls(s.change1h) + '">' + sgn(s.change1h * 100, 0) + "%</span>")) +
+    st("Buy / sell 5m", '<span class="up">' + sol(s.buy5m, 1) + '</span> / <span class="down">' + sol(s.sell5m, 1) + "</span>") + st("Net 60s", '<span class="' + cls(s.net60s) + '">' + sgn(s.net60s, 2) + " SOL</span>") +
+    st("Holders", s.holders) + st("Top 1 / top 10", Math.round(s.top1) + "% / " + Math.round(s.top10) + "%") +
+    st("Dev", s.dev ? "holds " + s.dev.holdPct.toFixed(1) + "% · sold " + sol(s.dev.soldSol, 2) : '<span class="faint">launch not seen</span>') +
+    st("Bundles", s.bundle ? s.bundle.wallets + " · " + s.bundle.launchPct.toFixed(0) + "% → " + s.bundle.holdPct.toFixed(0) + "%" : '<span class="faint">launch not seen</span>') +
+    st("Smart wallets", s.smart.holding + " hold · " + s.smart.sold1h + " sold") + st("Age", s.ageMs == null ? "—" : dur(s.ageMs / 1000)) + "</div>" +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">' + sellBtns(d.mint) + "</div>";
+}
+$("#checkf").onsubmit = (e) => { e.preventDefault(); const m = $("#mint").value.trim(); if (m) check(m); };
+
+async function bot() {
+  const d = await api("/api/bot");
+  if (!d.ok) { $("#botv").innerHTML = '<div class="card"><div class="verdict high">' + esc(d.error) + "</div></div>"; return; }
+  const strat = d.books.map((b) => {
+    const pnl = b.equity - b.start, pct = Math.max(0, Math.min(100, (b.equity / b.start) * 50));
+    return '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center"><b>' + esc(b.name) + '</b><span class="pill">' + b.open + "/" + b.maxOpen + " open</span></div>" +
+      '<div class="num" style="font-size:22px;font-weight:700;margin-top:6px">' + sol(b.equity) + ' <span class="faint" style="font-size:13px">SOL</span></div>' +
+      '<div class="num ' + cls(pnl) + '" style="font-size:13px;font-weight:600">' + sgn(pnl) + " (" + sgn((pnl / b.start) * 100, 0) + '%)</div>' +
+      '<div class="bar2"><i style="width:' + pct + "%;background:" + (pnl >= 0 ? "var(--up)" : "var(--down)") + '"></i></div>' +
+      '<div class="mute" style="font-size:12px;margin-top:8px">' + b.stats.n + " trades · " + (b.stats.n ? Math.round(b.stats.winRate) + "% win" : "no trades") + "</div></div>";
+  }).join("");
+  const pos = d.positions.map((p) => "<tr><td>" + esc(p.strategy) + "</td><td><b>" + esc(p.symbol) + '</b></td><td class="r">' + sol(p.costSol) + '</td><td class="r">' + sol(p.valueSol) + '</td><td class="r ' + cls(p.pct) + '">' + sgn(p.pct, 0) + '%</td><td class="r mute">' + dur(p.holdSec) + "</td></tr>").join("");
+  const tr = d.trades.map((t) => "<tr><td class=mute>" + ago(t.closedAt) + "</td><td>" + esc(t.strategy) + "</td><td><b>" + esc(t.symbol) + '</b></td><td class="r ' + cls(t.pnlSol) + '">' + sgn(t.pnlSol) + '</td><td class="r ' + cls(t.pnlPct) + '">' + sgn(t.pnlPct, 0) + '%</td><td class="mute">' + esc(t.exit) + "</td></tr>").join("");
+  $("#botv").innerHTML = '<div class="head" style="margin:0"><h2>Paper bot</h2>' + (d.paused ? '<span class="pill warn">paused</span>' : '<span class="pill ok">running ' + dur(d.uptimeSec) + "</span>") + '</div><div class="mute" style="margin-top:-8px;font-size:13px">Simulated trades only, no real money.</div>' +
+    '<div class="strat">' + strat + "</div>" +
+    '<div class="card"><div class="head"><h2>Open positions</h2><span class="mute" style="font-size:12px">' + d.positions.length + "</span></div>" + (pos ? '<div class="scroll"><table><thead><tr><th>Strategy</th><th>Token</th><th class="r">Cost</th><th class="r">Value</th><th class="r">P&amp;L</th><th class="r">Held</th></tr></thead><tbody>' + pos + "</tbody></table></div>" : '<div class="empty">None.</div>') + "</div>" +
+    '<div class="card"><div class="head"><h2>Last closed trades</h2></div><div class="scroll"><table><thead><tr><th>When</th><th>Strategy</th><th>Token</th><th class="r">P&amp;L SOL</th><th class="r">%</th><th>Exit</th></tr></thead><tbody>' + tr + "</tbody></table></div></div>";
+}
+
+function fillSettings() {
+  $("#s-w").value = me.settings.wallets.join("\\n");
+  $("#s-c").value = me.settings.copied.join("\\n");
+  $("#s-t").value = me.settings.tgChatId || "";
+  $("#s-g").value = "";
+  $("#s-g").placeholder = me.gmgn.set ? "Key " + me.gmgn.hint + " saved. Paste a new one to replace it" : "Paste your GMGN API key";
+  $("#g-rm").classList.toggle("hidden", !me.gmgn.set);
+  $("#g-new").href = me.gmgn.createUrl;
+}
+async function saveSettings(extra) {
+  $("#setmsg").innerHTML = '<span class="mute">Saving…</span>';
+  const r = await api("/api/settings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Object.assign({ wallets: $("#s-w").value, copied: $("#s-c").value, tgChatId: $("#s-t").value, gmgnKey: $("#s-g").value }, extra)) });
+  if (r.error) { $("#setmsg").innerHTML = '<span class="pill high">' + esc(r.error) + "</span>"; return; }
+  me.settings = r.settings; me.gmgn = r.gmgn; fillSettings();
+  $("#setmsg").innerHTML = r.warning ? '<span class="pill warn">' + esc(r.warning) + "</span>" : '<span class="pill ok">Saved. Balances load within a minute.</span>';
+}
+$("#g-rm").onclick = () => { if (confirm("Remove your GMGN API key from this site?")) saveSettings({ gmgnKey: "", gmgnRemove: true }); };
+$("#setf").onsubmit = (e) => { e.preventDefault(); saveSettings({}); };
+
+let busy = false, again = false;
+async function tick() {
+  if (!me) return;
+  if (busy) { again = true; return; } // e.g. a tab switch during a refresh: redraw right after it
+  busy = true;
+  try {
+    if (tab === "positions") await positions();
+    else {
+      // alerts keep coming on the other tabs too
+      const d = await api("/api/positions?since=" + lastAlert); onAlerts(d.alerts); firstLoad = false;
+      if (tab === "wallets") await wallets();
+      else if (tab === "bot") await bot();
+    }
+    setLive(true);
+  } catch (e) { console.warn(e); setLive(false); }
+  busy = false;
+  if (again) { again = false; tick(); }
+}
+(async () => {
+  me = await api("/api/me");
+  $("#who").textContent = me.user;
+  $("#ava").textContent = me.user.slice(0, 1);
+  setSound(); fillSettings();
+  if (!me.settings.wallets.length) show("settings"); else tick();
+  setInterval(tick, 3000);
+})();
+</script></body></html>`;

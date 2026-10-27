@@ -1,0 +1,13 @@
+# HTTPS in front of the website (src/web). Let's Encrypt certificates for the DuckDNS name (points
+# to this server's IP, set on duckdns.org); the old sslip.io name redirects to it.
+# The website listens on 127.0.0.1 only (WEB_HOST=127.0.0.1, WEB_TRUST_PROXY=1 in .env).
+#   /root/caddy/caddy run --config deploy/Caddyfile      (reload: caddy reload --config ...)
+pumpdesk.duckdns.org {
+	encode gzip
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy 127.0.0.1:8090
+}
+
+13-140-168-156.sslip.io {
+	redir https://pumpdesk.duckdns.org{uri} permanent
+}
