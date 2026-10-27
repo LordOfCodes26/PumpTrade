@@ -5,6 +5,7 @@ import { appendFile, createReadStream, existsSync, mkdirSync, readFileSync, stat
 import { createInterface } from "node:readline";
 import { createGunzip } from "node:zlib";
 import { log } from "../log";
+import { dumpRisk } from "../signals";
 
 const SUPPLY = 1e15; // 1B tokens in base units (6 decimals)
 const LAUNCH_MS = 1_000; // buys this soon after the create event count as launch (bundle) buys
@@ -48,6 +49,7 @@ export interface Token {
   name: string;
   symbol: string;
   firstSeen: number;
+  first: { user: string; buy: boolean; sol: number; mcap: number }; // the first trade we saw (a launch: the dev's buy)
   lastT: number;
   mcap: number;
   ath: number;
@@ -115,7 +117,8 @@ export class TokenBook {
         l = { t: tr.t, mint, name: "", symbol: "", uri: "", creator: tr.user, user: tr.user, inferred: true };
       }
       tok = {
-        mint, launch: l, name: l?.name ?? "", symbol: l?.symbol ?? "", firstSeen: tr.t, lastT: tr.t, mcap: tr.mcap, ath: tr.mcap,
+        mint, launch: l, name: l?.name ?? "", symbol: l?.symbol ?? "", firstSeen: tr.t, lastT: tr.t,
+        first: { user: tr.user, buy: tr.buy && !amm, sol: tr.sol, mcap: tr.mcap }, mcap: tr.mcap, ath: tr.mcap,
         migrated: false, balances: new Map(), bundle: new Map(), snipers: new Map(), flows: new Map(), recent: [], before: null, buySol: 0, sellSol: 0, trades: 0,
       };
       this.tokens.set(mint, tok);
@@ -307,6 +310,7 @@ export interface Summary {
   snipers: { wallets: number; launchPct: number; holdPct: number } | null; // same, first 10 s after the bundle
   smart: { holding: number; holdPct: number; sold1h: number; bought1h: number };
   net60s: number; // SOL bought minus sold in the last 60 s
+  dumpRisk: number | null; // signal lab model: chance (0..1) the price halves within 5 min; null when it can't judge
   dumpAt: number; // net selling that counts as a dump for this market cap
   watchedSince: number;
   launchSeen: boolean; // holders, dev and bundle are only known when we saw the launch
@@ -404,6 +408,7 @@ export function summarize(tok: Token, smart: SmartWallets, now: number, live = t
     snipers: l ? group(tok.snipers, tok.balances) : null,
     smart: { holding, holdPct: pct(smartUnits), sold1h: sold1h.size, bought1h: bought1h.size },
     net60s,
+    dumpRisk: live || !tok.migrated ? dumpRisk(tok, smart, now) : null,
     dumpAt: dumpThreshold(tok.mcap),
     watchedSince: tok.firstSeen,
     launchSeen: l !== null,

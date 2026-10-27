@@ -136,12 +136,20 @@ entries through stop/trail exits and sell-side exits (mirror the trigger wallets
 first trigger dump or any good wallet's sell, exit on net selling pressure). Needs ~3 days of raw
 trades; the first 6 h (`SM_WARMUP_H`) only build history.
 
+`python/.venv/bin/python python/signals.py` (signal lab) measures 23 facts about fresh launches at
+fixed ages and market-cap crossings (flows, holders, dev, launch bundle, smart wallets) and checks
+which ones change the next 1 / 5 / 30 min, alone and combined, on held-out days. Result so far: no
+buy signal survives costs, but the dump risk (chance of halving within 5 min) is predicted well. That
+model goes to `data/signal_models.json`; the checker report and the website show it for curve tokens
+whose launch we saw, up to 6 h old (`src/signals.ts`). Re-run it to retrain; services reload the file.
+
 ## Token checker bot
 
 A separate public Telegram bot (`src/checker/`, `npm run checker`, `deploy/pumpcheck.service`) in
 English and Chinese. Users send a pump.fun token address or link and get a report: market cap,
 curve progress, launch bundle (wallets that bought in the first second and what they still hold),
-dev buys/sells, top holders, smart wallets holding or selling, 5-minute flows and selling pressure.
+dev buys/sells, top holders, smart wallets holding or selling, 5-minute flows, selling pressure and
+the signal lab's dump risk.
 🔔 Watch adds the token to the user's watchlist (max `CHECKER_MAX_WATCH`); the bot then messages
 them when net selling over 60 s reaches 2 SOL (0.5% of market cap for larger tokens, the exit rule
 the smart-money lab validated), a smart wallet sells half its bag, the dev sells, or the token

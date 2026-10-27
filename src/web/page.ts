@@ -485,7 +485,8 @@ async function check(mint, el = $("#chk")) {
     st("Holders", s.holders) + st("Top 1 / top 10", Math.round(s.top1) + "% / " + Math.round(s.top10) + "%") +
     st("Dev", s.dev ? "holds " + s.dev.holdPct.toFixed(1) + "% · sold " + sol(s.dev.soldSol, 2) : '<span class="faint">launch not seen</span>') +
     st("Bundles", s.bundle ? s.bundle.wallets + " · " + s.bundle.launchPct.toFixed(0) + "% → " + s.bundle.holdPct.toFixed(0) + "%" : '<span class="faint">launch not seen</span>') +
-    st("Smart wallets", s.smart.holding + " hold · " + s.smart.sold1h + " sold") + st("Age", s.ageMs == null ? "—" : dur(s.ageMs / 1000)) + "</div>" +
+    st("Smart wallets", s.smart.holding + " hold · " + s.smart.sold1h + " sold") + st("Age", s.ageMs == null ? "—" : dur(s.ageMs / 1000)) +
+    st("Dump risk 5m", s.dumpRisk == null ? '<span class="faint">only for new curve tokens</span>' : '<span class="' + (s.dumpRisk >= 0.25 ? "down" : "") + '">' + Math.round(s.dumpRisk * 100) + "%</span> <span class=faint>(usual 5%)</span>") + "</div>" +
     '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">' + sellBtns(d.mint) + "</div>";
 }
 $("#checkf").onsubmit = (e) => { e.preventDefault(); const m = $("#mint").value.trim(); if (m) check(m); };

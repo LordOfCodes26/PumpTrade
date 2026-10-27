@@ -19,6 +19,10 @@ function dur(ms: number, lang: Lang): string {
 }
 
 const TAG_ICON: Record<Tag, string> = { dev: "👨‍💻", bundle: "📦", sniper: "🎯", smart: "🧠" };
+// dump risk (signal lab model, well calibrated): >= 25% means ~4x the usual 5% or worse
+const RISK_HIGH = 0.25, RISK_WARN = 0.1;
+const pct0 = (x: number) => `${Math.round(x * 100)}%`;
+const riskIcon = (x: number) => (x >= RISK_HIGH ? "🚨" : x >= RISK_WARN ? "⚠️" : "✅");
 const LEVEL = { en: ["✅ calm", "⚠️ selling", "🚨 <b>DUMP</b>"], zh: ["✅ 平稳", "⚠️ 有抛压", "🚨 <b>砸盘</b>"] };
 
 const T = {
@@ -74,6 +78,7 @@ const T = {
     flow5: (b: number, bs: string, s: number, ss: string) => `Last 5 min: ${b} buys ${bs} SOL / ${s} sells ${ss} SOL`,
     flow1h: (n: number, bb: string, bs: string) => `Last hour: ${n} traders · biggest buy ${bb} / sell ${bs} SOL`,
     pressure: (net: number, level: number) => `Last 60 s: net ${sign(net, 2)} SOL → ${LEVEL.en[level]}`,
+    dumpRisk: (x: number) => `${riskIcon(x)} Dump risk: ${pct0(x)} chance it halves in the next 5 min (usual: 5%)`,
     notLive: "📡 Migrated and not watched: price is current, but recent flows aren't tracked. I'll follow this pool for 30 min; tap 🔄 Refresh in a minute, or 🔔 Watch.",
     noFlows: "<i>No trades of this token in the last 24 h on my stream.</i>",
     risks: "⚠️ <b>Risks</b>",
@@ -87,6 +92,7 @@ const T = {
     rDevSold: (x: string) => `Dev has sold ${x} SOL`,
     rSmartSold: (n: number) => `${n} smart wallets sold in the last hour`,
     rDump: "Heavy selling right now",
+    rDumpRisk: (x: string) => `High dump risk: ${x} chance it halves within 5 min`,
     rDown: (x: string) => `Down ${x}% in the last hour`,
     rFromAth: (x: string) => `${x}% below its high`,
     rNew: "Very new token (&lt; 10 min)",
@@ -168,6 +174,7 @@ const T = {
     flow5: (b: number, bs: string, s: number, ss: string) => `近 5 分钟：买 ${b} 笔 ${bs} SOL / 卖 ${s} 笔 ${ss} SOL`,
     flow1h: (n: number, bb: string, bs: string) => `近 1 小时：${n} 个交易者 · 最大买 ${bb} / 卖 ${bs} SOL`,
     pressure: (net: number, level: number) => `近 60 秒：净 ${sign(net, 2)} SOL → ${LEVEL.zh[level]}`,
+    dumpRisk: (x: number) => `${riskIcon(x)} 砸盘风险：未来 5 分钟腰斩的概率 ${pct0(x)}（通常为 5%）`,
     notLive: "📡 已迁移且未监控：价格为实时，但近期买卖未跟踪。接下来 30 分钟我会跟踪该池子；稍后点 🔄 刷新，或点 🔔 监控。",
     noFlows: "<i>过去 24 小时我没有看到该代币的交易。</i>",
     risks: "⚠️ <b>风险</b>",
@@ -181,6 +188,7 @@ const T = {
     rDevSold: (x: string) => `开发者已卖出 ${x} SOL`,
     rSmartSold: (n: number) => `近 1 小时 ${n} 个聪明钱卖出`,
     rDump: "当前抛压很大",
+    rDumpRisk: (x: string) => `砸盘风险高：5 分钟内腰斩的概率 ${x}`,
     rDown: (x: string) => `近 1 小时下跌 ${x}%`,
     rFromAth: (x: string) => `比最高点低 ${x}%`,
     rNew: "非常新的代币（不到 10 分钟）",
@@ -310,7 +318,9 @@ export function report(lang: Lang, d: ReportData): string {
     out.push(L.flow5(s.buys5m, sol(s.buy5m), s.sells5m, sol(s.sell5m)));
     out.push(L.flow1h(s.traders1h, sol(s.bigBuy1h), sol(s.bigSell1h)));
     out.push(L.pressure(s.net60s, level));
+    if (s.dumpRisk !== null) out.push(L.dumpRisk(s.dumpRisk));
     if (level === 2) risks.push(L.rDump);
+    if (s.dumpRisk !== null && s.dumpRisk >= RISK_HIGH) risks.push(L.rDumpRisk(pct0(s.dumpRisk)));
     if (s.change1h !== null && s.change1h <= -0.5) risks.push(L.rDown((-s.change1h * 100).toFixed(0)));
     if (s.mcap <= s.ath * 0.4) risks.push(L.rFromAth(((1 - s.mcap / s.ath) * 100).toFixed(0)));
   }

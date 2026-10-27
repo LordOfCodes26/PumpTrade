@@ -736,6 +736,10 @@ export function signals(s: Summary, copiedSells: { t: number; share: number | nu
     out.push({ level: "high", text: all ? "copied wallet sold out" : "copied wallet selling" });
   }
   if (s.net60s <= -s.dumpAt) out.push({ level: "high", text: `dump −${(-s.net60s).toFixed(1)} SOL/60s` });
+  // signal lab model: >= 25% is ~4x the usual 5% chance of halving within 5 min
+  if (s.dumpRisk !== null && s.dumpRisk >= 0.1) {
+    out.push({ level: s.dumpRisk >= 0.25 ? "high" : "warn", text: `dump risk ${Math.round(s.dumpRisk * 100)}% (5 min)` });
+  }
   if (s.dev && s.dev.boughtPct > 0.5 && s.dev.holdPct < 0.05) out.push({ level: "high", text: "dev sold out" });
   else if (s.dev && s.dev.soldSol >= 0.05) out.push({ level: "warn", text: `dev sold ${s.dev.soldSol.toFixed(2)} SOL` });
   if (s.smart.sold1h >= 2) out.push({ level: "warn", text: `${s.smart.sold1h} smart wallets sold` });
