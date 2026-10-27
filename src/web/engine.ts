@@ -167,7 +167,7 @@ export class Engine {
       log.warn(`web: could not read ${GMGN_KEYS}: ${e.message}`);
     }
     this.rebuildSets();
-    setInterval(() => void this.nextAccount(), 300).unref(); // ~3 balance reads a second on the shared RPC
+    setInterval(() => void this.nextAccount(), 2_000).unref(); // up to 100 balances per call, to spare RPC credits
     setInterval(() => void this.nextPool(), 2_500).unref(); // GeckoTerminal allows ~30 calls a minute
     this.book.hook = (news, mint) => this.onTrade(news, mint);
   }
@@ -306,15 +306,14 @@ export class Engine {
   /** SOL balance of every copied wallet (the chain has no history: we sample it ourselves). */
   async sampleSol(): Promise<void> {
     const now = Date.now();
-    for (const w of this.copied) {
-      const sol = await fetchSol(this.httpUrl, w);
-      if (sol !== null) {
+    const copied = [...this.copied];
+    for (let i = 0; i < copied.length; i += 100) {
+      for (const [w, sol] of await fetchSols(this.httpUrl, copied.slice(i, i + 100))) {
         const h = this.solHistory.get(w) ?? [];
         h.push([now, sol]);
         while (h.length && h[0][0] < now - SOL_KEEP_MS) h.shift();
         this.solHistory.set(w, h);
       }
-      await new Promise((r) => setTimeout(r, 500)); // public RPC rate limit
     }
     for (const w of this.solHistory.keys()) if (!this.copied.has(w)) this.solHistory.delete(w);
     writeFileSync(SOL_HISTORY, JSON.stringify(Object.fromEntries(this.solHistory)));
@@ -533,11 +532,11 @@ export class Engine {
   }
 
   private async nextAccount(): Promise<void> {
-    const w = this.accountQueue.values().next().value;
-    if (!w) return;
-    this.accountQueue.delete(w);
-    const sol = await fetchSol(this.httpUrl, w);
-    if (sol !== null) this.accounts.set(w, { at: Date.now(), sol });
+    const batch = [...this.accountQueue].slice(0, 100);
+    if (!batch.length) return;
+    for (const w of batch) this.accountQueue.delete(w);
+    const sols = await fetchSols(this.httpUrl, batch);
+    for (const [w, sol] of sols) this.accounts.set(w, { at: Date.now(), sol });
     if (this.accounts.size > 20_000) for (const [k, a] of this.accounts) if (Date.now() - a.at > ACCOUNT_TTL_MS) this.accounts.delete(k);
   }
 
@@ -749,19 +748,19 @@ export function signals(s: Summary, copiedSells: { t: number; share: number | nu
   return out;
 }
 
-async function fetchSol(httpUrl: string, owner: string): Promise<number | null> {
+/** SOL balance of up to 100 wallets in one call; wallets that fail are left out. */
+async function fetchSols(httpUrl: string, owners: string[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
   try {
     const res = await fetch(httpUrl, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getBalance", params: [owner, { commitment: "confirmed" }] }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getMultipleAccounts", params: [owners, { encoding: "base64", dataSlice: { offset: 0, length: 0 }, commitment: "confirmed" }] }),
       signal: AbortSignal.timeout(10_000),
     });
-    const v = ((await res.json()) as any).result?.value;
-    return typeof v === "number" ? v / 1e9 : null;
-  } catch {
-    return null;
-  }
+    ((await res.json()) as any).result?.value?.forEach((a: any, i: number) => out.set(owners[i], a ? a.lamports / 1e9 : 0));
+  } catch {}
+  return out;
 }
 
 async function fetchHoldings(httpUrl: string, owner: string): Promise<Map<string, number> | null> {
