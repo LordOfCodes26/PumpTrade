@@ -42,7 +42,7 @@ export interface Settings {
 export interface Alert {
   id: number;
   t: number;
-  level: "high" | "warn";
+  level: "high" | "warn" | "ok"; // ok: something done for you (an automatic buy)
   mint: string;
   symbol: string;
   text: string;
@@ -80,6 +80,8 @@ export interface BigWallet {
   pnlUsd: number | null;
   pnlSol: number | null;
   pnlPct: number | null;
+  paid: number | null; // what it spent on this token, USD from GMGN or SOL from the site's data (same unit as pnl)
+  soldFor: number | null; // what its sales brought back
   soldPct: number | null; // part of what it bought that it sold
   since: number | null; // first bought (GMGN)
 }
@@ -172,6 +174,9 @@ export class Engine {
     this.book.hook = (news, mint) => this.onTrade(news, mint);
   }
 
+  /** Called for each fresh buy of a copied wallet, with the users who copy it (automatic buys). */
+  onCopiedBuy: (users: string[], mint: string, tr: Trade) => void = () => {};
+
   private rebuildSets(): void {
     this.own = new Set(Object.values(this.settings).flatMap((s) => s.wallets));
     this.copied = new Set(Object.values(this.settings).flatMap((s) => s.copied));
@@ -193,6 +198,11 @@ export class Engine {
     const copied = this.copied.has(tr.user);
     if (own || copied) this.record(tr.user, mint, tr, !tr.buy && heldBefore > 0 ? Math.min(1, tr.tokens / heldBefore) : null);
     if (!this.live) return;
+    // a fresh buy only: the stream can repeat older trades after a reconnect
+    if (copied && tr.buy && Date.now() - tr.t < 30_000) {
+      const users = Object.keys(this.settings).filter((u) => this.settings[u].copied.includes(tr.user));
+      if (users.length) this.onCopiedBuy(users, mint, tr);
+    }
     const holders = this.heldBy.get(mint);
     if (!holders) return;
     const l = tok.launch;
@@ -255,7 +265,21 @@ export class Engine {
     this.alerts.set(user, list);
     log.info(`web alert for ${user}: ${a.symbol} ${text}`);
     const chat = this.settings[user]?.tgChatId;
-    if (chat) this.sendTelegram(chat, `${level === "high" ? "🚨" : "⚠️"} <b>${esc(a.symbol)}</b>: ${esc(text)}\n<code>${tok.mint}</code>`);
+    if (chat) this.sendTelegram(chat, `${level === "high" ? "🚨" : level === "ok" ? "✅" : "⚠️"} <b>${esc(a.symbol)}</b>: ${esc(text)}\n<code>${tok.mint}</code>`);
+  }
+
+  /** An alert (and Telegram message) from outside the engine, e.g. about an automatic buy. */
+  notify(user: string, level: Alert["level"], mint: string, text: string, kind = text, coolMs = 0): void {
+    const key = `${user}::${kind}`; // the cooldown covers every token: one "not enough SOL", not one per token
+    if (coolMs && (this.cooldown.get(key) ?? 0) > Date.now() - coolMs) return;
+    this.cooldown.set(key, Date.now());
+    const tok = this.book.get(mint) ?? ({ mint, name: "", symbol: "" } as unknown as Token);
+    this.alert(user, level, tok, text);
+  }
+
+  /** Does any of the user's wallets hold this token now? */
+  holds(user: string, mint: string): boolean {
+    return this.settings[user].wallets.some((w) => (this.holdings.get(w)?.items.get(mint) ?? 0) > 0);
   }
 
   alertsFor(user: string, since: number): Alert[] {
@@ -470,6 +494,7 @@ export class Engine {
             smart: isSmart, mine: mine.has(x.address), accountUsd, pct, valueUsd: num(x.usd_value), valueSol: null,
             boughtMcapUsd: avgCost > 0 ? avgCost * 1e9 : null, boughtMcapSol: null, // pump.fun tokens: 1 billion supply
             pnlUsd: x.profit == null ? null : num(x.profit), pnlSol: null, pnlPct: x.profit_change == null ? null : num(x.profit_change) * 100,
+            paid: x.total_cost == null ? null : num(x.total_cost), soldFor: num(x.history_sold_income) + num(x.history_transfer_out_income),
             soldPct: num(x.sell_amount_percentage) * 100, since: x.start_holding_at ? Number(x.start_holding_at) * 1000 : null,
           });
         }
@@ -505,6 +530,7 @@ export class Engine {
         wallet: w, name: null, twitter: null, tags, smart, mine: mine.has(w), accountUsd, pct, valueUsd: null, valueSol,
         boughtMcapUsd: null, boughtMcapSol: known && bought > 0 ? boughtSol / (bought / 1e15) : null,
         pnlUsd: null, pnlSol: known ? valueSol + soldSol - boughtSol : null, pnlPct: known && boughtSol > 0 ? ((valueSol + soldSol - boughtSol) / boughtSol) * 100 : null,
+        paid: known ? boughtSol : null, soldFor: known ? soldSol : null,
         soldPct: bought > 0 ? Math.max(0, (1 - bal / bought) * 100) : null, since: null,
       });
     }
@@ -512,7 +538,14 @@ export class Engine {
   }
 
   /** For the holding rows: how many smart wallets and large holders (1 %+) the token has, from the trades seen. */
-  bigCount(mint: string, except: string): { n: number; smart: number } {
+  /** Big wallets in a token besides `except`: the same list as the dialog once it was read from GMGN
+   * (last 15 min), else from the trades this site saw. */
+  bigCount(mint: string, except: string, user: string): { n: number; smart: number } {
+    const hit = this.holdersCache.get(`${user}:${mint}`);
+    if (hit && Date.now() - hit.at < 15 * 60_000) {
+      const others = hit.data.filter((x) => x.wallet !== except && !x.mine);
+      return { n: others.length, smart: others.filter((x) => x.smart).length };
+    }
     const tok = this.book.get(mint);
     let n = 0, smart = 0;
     for (const [w, bal] of tok?.balances ?? []) {
@@ -606,7 +639,7 @@ export class Engine {
   }
 
   /** One row per token a copied wallet traded, newest activity first: where it stands and the check. */
-  private tokensOf(w: string, positionOf: (w: string, mint: string) => ReturnType<Engine["positionOf"]>, signalsOf: (mint: string) => Signal[] | null) {
+  private tokensOf(user: string, w: string, positionOf: (w: string, mint: string) => ReturnType<Engine["positionOf"]>, signalsOf: (mint: string) => Signal[] | null) {
     const by = new Map<string, { firstT: number; lastT: number; buys: number; sells: number }>();
     for (const tr of this.walletTrades.get(w) ?? []) {
       const x = by.get(tr.mint) ?? { firstT: tr.t, lastT: tr.t, buys: 0, sells: 0 };
@@ -617,7 +650,7 @@ export class Engine {
     }
     return [...by].sort((a, b) => b[1].lastT - a[1].lastT).slice(0, 50).map(([mint, x]) => {
       const tok = this.book.get(mint);
-      return { mint, symbol: symbolOf(tok, mint), name: tok?.name ?? "", ...x, position: positionOf(w, mint), signals: signalsOf(mint), big: this.bigCount(mint, w) };
+      return { mint, symbol: symbolOf(tok, mint), name: tok?.name ?? "", ...x, position: positionOf(w, mint), signals: signalsOf(mint), big: this.bigCount(mint, w, user) };
     });
   }
 
@@ -680,7 +713,7 @@ export class Engine {
       if (!positions.has(k)) positions.set(k, this.positionOf(w, mint));
       return positions.get(k)!;
     };
-    return this.settings[user].wallets.flatMap((w) => this.tokensOf(w, positionOf, () => null))
+    return this.settings[user].wallets.flatMap((w) => this.tokensOf(user, w, positionOf, () => null))
       .filter((t) => t.position?.status === "out").sort((a, b) => b.lastT - a.lastT);
   }
 
@@ -717,7 +750,7 @@ export class Engine {
         net24h: day.reduce((a, tr) => a + (tr.buy ? -tr.sol : tr.sol), 0),
         balance: this.balanceOf(w, now),
         gmgn: this.gmgn.get(user)?.wallets.get(w) ?? null,
-        tokens: this.tokensOf(w, positionOf, signalsOf),
+        tokens: this.tokensOf(user, w, positionOf, signalsOf),
       };
     });
   }

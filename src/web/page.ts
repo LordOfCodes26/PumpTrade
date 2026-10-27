@@ -85,6 +85,9 @@ h2{font-size:14px;font-weight:650;margin:0;letter-spacing:.1px}
 .m .k{font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.5px;font-weight:600}.m .v{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
 .acts{display:flex;gap:6px;justify-content:flex-end;align-items:center}
 .tradeset{border:1px solid var(--line2);border-radius:12px;padding:14px}
+.autoset{border-top:1px solid var(--line);margin-top:16px;padding-top:14px;display:grid;gap:10px}
+label.chk{display:flex!important;gap:8px;align-items:center;font-weight:500}label.chk input{width:auto;height:auto}
+.al.ok i{background:var(--up)}
 .switch{display:inline-flex!important;margin:0 0 0 auto!important;cursor:pointer;position:relative}.switch input{position:absolute;opacity:0;width:0;height:0}
 .switch i{width:44px;height:24px;border-radius:12px;background:var(--line2);position:relative;transition:background .15s}
 .switch i:after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:left .15s}
@@ -138,7 +141,7 @@ dialog::backdrop{background:#05070bb3;backdrop-filter:blur(2px)}
 .cmp{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px 22px;align-items:center;font-size:12.5px;color:var(--mute)}.cmp b{color:var(--ink);font-weight:600}.cmp .pill{margin:0 8px 0 0}.warnc{color:var(--warn)}
 .tc{display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-end}.tc .pill{margin:0}.pill.big{cursor:pointer;font:inherit;font-size:12px}
 .bw{border-top:1px solid var(--line);padding:12px 0}.bwh{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center}.bwh .pill{margin:0 0 0 4px}
-.bwg{display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:10px;margin-top:8px;font-size:13px;align-items:end}.bwg .k{font-size:10.5px;color:var(--faint);text-transform:uppercase;letter-spacing:.5px;font-weight:600}
+.bwg{display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:10px;margin-top:8px;font-size:13px;align-items:start}.bwg .k{font-size:10.5px;color:var(--faint);text-transform:uppercase;letter-spacing:.5px;font-weight:600}
 @media (max-width:640px){.bwg{grid-template-columns:1fr 1fr}.bwg .r{text-align:left}}.trow.s .pnl{font-size:13.5px}
 .res{display:inline-block;font-size:10.5px;font-weight:800;letter-spacing:.5px;padding:1px 6px;border-radius:5px;margin-right:8px;vertical-align:1px}.res.win{background:var(--up-bg);color:var(--up)}.res.loss{background:var(--down-bg);color:var(--down)}
 .tsec h3 b{font-weight:700}
@@ -164,7 +167,7 @@ details{margin-top:10px}summary{cursor:pointer;color:var(--accent);font-size:13p
     <div class="card kpi"><div class="k">Need attention</div><div class="v num" id="k-hot">—</div><div class="s" id="k-hots">sell signals</div></div>
   </div>
   <div class="layout">
-    <div class="card"><div class="head"><h2>Positions</h2><span id="posinfo" class="mute" style="font-size:12px"></span></div>
+    <div class="card"><div class="head"><h2>Positions</h2><span id="posinfo" class="mute" style="font-size:12px"></span><button class="btn sell sm hidden" id="sellall" style="margin-left:auto">Sell all</button></div>
       <div class="faint" style="font-size:12px;margin-top:-6px" id="posnote"></div>
       <div id="pos"></div></div>
     <div class="card side"><div class="head"><h2>Alerts</h2><span class="mute" id="acount" style="font-size:12px"></span></div>
@@ -189,8 +192,22 @@ details{margin-top:10px}summary{cursor:pointer;color:var(--accent);font-size:13p
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><input id="s-k" type="password" autocomplete="off" spellcheck="false" style="max-width:420px;font-weight:400"><button type="button" id="k-rm" class="btn ghost sm hidden">Remove key</button></div></label>
     <div style="display:flex;gap:16px;flex-wrap:wrap">
       <label>Max SOL per buy <span>The site refuses bigger buys.</span><input id="s-mb" type="number" min="0.001" max="10" step="0.001" style="max-width:140px"></label>
-      <label>Slippage % <span>pump.fun moves fast: 15–25% is usual.</span><input id="s-sl" type="number" min="1" max="50" step="1" style="max-width:140px"></label></div></div>
-  <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><button class="btn primary">Save settings</button><span id="setmsg"></span></div></form></div></section>
+      <label>Slippage % <span>pump.fun moves fast: 15–25% is usual.</span><input id="s-sl" type="number" min="1" max="50" step="1" style="max-width:140px"></label></div>
+    <div class="autoset"><div style="display:flex;align-items:center;gap:10px"><b>Auto-buy</b> <span id="a-st" class="pill"></span>
+      <label class="switch" title="Turn auto-buy on or off"><input type="checkbox" id="a-on"><i></i></label></div>
+      <div class="faint" style="font-size:12px;margin:4px 0 10px">When a wallet you copy buys a token, this site buys it too, once per token, with the wallet above. Turn GMGN’s copy trade off, or both will buy. Selling stays with you: use the Sell buttons and the alerts.</div>
+      <div style="display:flex;gap:16px;flex-wrap:wrap">
+        <label>SOL per auto-buy <span>At most your max per buy.</span><input id="a-sol" type="number" min="0.001" step="0.001" style="max-width:140px"></label>
+        <label>Daily cap (SOL) <span>Stops auto-buying for the day.</span><input id="a-cap" type="number" min="0.01" step="0.01" style="max-width:140px"></label></div>
+      <label class="chk"><input type="checkbox" id="a-risk"> Skip high-risk tokens <span>(dev sold out, dumping, high dump risk)</span></label>
+      <div class="faint" style="font-size:12px" id="a-today"></div></div></div>
+  <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><button class="btn primary">Save settings</button><span id="setmsg"></span></div></form></div>
+<div class="card" style="margin-top:16px"><div class="head"><h2>Change password</h2></div><form id="pwf" class="form">
+  <label>Current password<input id="pw-c" type="password" autocomplete="current-password" style="max-width:360px"></label>
+  <label>New password <span>At least 10 characters. Use a long one you use nowhere else: this login can trade.</span><input id="pw-n" type="password" autocomplete="new-password" minlength="10" style="max-width:360px"></label>
+  <label>Repeat new password<input id="pw-r" type="password" autocomplete="new-password" style="max-width:360px"></label>
+  <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><button class="btn primary">Change password</button><span id="pwmsg"></span></div>
+  <div class="faint" style="font-size:12px">Other devices logged in as you are logged out. This device stays logged in.</div></form></div></section>
 </main><div id="toast"></div>
 <dialog id="dlg"><div class="dh"><b id="dlgt">Token check</b><button class="btn ghost sm" data-close title="Close">✕</button></div><div id="dlgb"></div></dialog>
 <script>
@@ -335,6 +352,8 @@ async function positions() {
   // dead tokens (no price, or worth under 0.001 SOL) go on one line at the end
   const dust = d.positions.filter((p) => !(p.valueSol >= 0.001));
   const live = d.positions.filter((p) => p.valueSol >= 0.001);
+  sellable = live.filter((p) => canTrade(p.wallet));
+  $("#sellall").classList.toggle("hidden", !sellable.length || !!sellingAll);
   const rank = (p) => (p.signals.some((x) => x.level === "high") ? 2 : p.signals.length ? 1 : 0);
   live.sort((a, b) => rank(b) - rank(a) || b.valueSol - a.valueSol);
   const total = live.reduce((a, p) => a + p.valueSol, 0);
@@ -442,19 +461,21 @@ async function bigWallets(mint, again) {
     return '<div class="bw"><div class="bwh"><div class="who">' + who + "</div><div>" + tags + "</div></div>" +
       '<div class="bwg"><div><div class="k">Holds</div><b>' + w.pct.toFixed(2) + '%</b> <span class="mute">' + money(w.valueUsd, w.valueSol) + "</span></div>" +
       '<div><div class="k">Bought at mcap</div><b>' + bought + "</b>" + (w.soldPct != null && w.soldPct >= 1 ? ' <span class="mute">· sold ' + Math.round(w.soldPct) + "%</span>" : "") + "</div>" +
-      '<div><div class="k">Profit</div><b>' + pnl + "</b></div>" +
+      '<div><div class="k">Profit on this token</div><b>' + pnl + "</b>" +
+        (w.paid != null ? '<div class="faint" style="font-size:12px;margin-top:2px">paid ' + money(gm ? w.paid : null, gm ? null : w.paid) + (w.soldFor ? " · sold for " + money(gm ? w.soldFor : null, gm ? null : w.soldFor) : "") + " · still holds " + money(w.valueUsd, w.valueSol) + "</div>" : "") + "</div>" +
       '<div class="r">' + ext("https://pump.fun/profile/" + w.wallet, "pump.fun ↗", "") + " " + ext("https://gmgn.ai/sol/address/" + w.wallet, "GMGN ↗", "") + "</div></div></div>";
   }).join("");
   // account balances are read in the background: look again shortly while some are still unknown
   if (d.wallets.some((w) => w.accountUsd == null) && (bigTries[mint] = (bigTries[mint] || 0) + 1) <= 4)
     setTimeout(() => { if ($("#dlg").open && $("#dlgb").dataset.mint === mint) bigWallets(mint, true); }, 3000);
   el.dataset.mint = mint;
-  el.innerHTML = '<div class="sub" style="margin:4px 0 10px"><b>' + esc(d.symbol || short(mint)) + "</b> " + esc(d.name || "") + " · " + d.wallets.length + " wallets · data: " +
+  el.innerHTML = '<div class="sub" style="margin:4px 0 10px"><b>' + esc(d.symbol || short(mint)) + "</b> " + esc(d.name || "") + " · " + d.wallets.filter((w) => !w.mine).length + " big wallets" + (d.wallets.some((w) => w.mine) ? " + yours" : "") + " · data: " +
     (gm ? "GMGN" : "trades this site saw (last 24 h)") + "</div>" +
     (d.note ? '<div class="note" style="margin-bottom:10px"><span>⚠️</span><span>' + esc(d.note) + "</span></div>" : "") +
     (!d.hasKey ? '<div class="note" style="margin-bottom:10px"><span>🔑</span><span>Add your <b>GMGN API key</b> in <a href="#" data-go="settings" data-close>Settings</a> for wallet names, X handles and buys from before the site was watching. Usernames: tap <b>pump.fun ↗</b>.</span></div>' : "") +
     (rows || '<div class="empty">No smart wallets or holders with 1%+ found.</div>') +
-    '<div class="faint" style="font-size:12px;margin-top:10px">Smart wallet = profitable (made 2+ SOL in the last 7 days) and $10K+ in the account (SOL balance).</div>';
+    '<div class="faint" style="font-size:12px;margin-top:10px">Profit on this token = sold for + still holds − paid, at today’s price. Red: that wallet is losing on this token right now, even if it has not sold. Account = its SOL balance, not its profit.</div>' +
+    '<div class="faint" style="font-size:12px;margin-top:6px">Smart wallet = profitable (made 2+ SOL in the last 7 days) and $10K+ in the account (SOL balance).</div>';
 }
 
 // <details> stay open across the 3-second redraws
@@ -535,6 +556,29 @@ async function bot() {
     '<div class="card"><div class="head"><h2>Last closed trades</h2></div><div class="scroll"><table><thead><tr><th>When</th><th>Strategy</th><th>Token</th><th class="r">P&amp;L SOL</th><th class="r">%</th><th>Exit</th></tr></thead><tbody>' + tr + "</tbody></table></div></div>";
 }
 
+// sell every position of the trading wallet, one after another (the server does one trade at a time)
+let sellable = [], sellingAll = false;
+$("#sellall").onclick = async () => {
+  const list = sellable.slice();
+  if (!list.length || sellingAll) return;
+  const total = list.reduce((a, p) => a + p.valueSol, 0);
+  if (!confirm("Sell all " + list.length + " token" + (list.length === 1 ? "" : "s") + " (~" + sol(total) + " SOL) now, at market price?")) return;
+  sellingAll = true; $("#sellall").classList.add("hidden");
+  $("#dlgt").textContent = "Selling all"; $("#dlg").showModal();
+  const rows = list.map((p) => ({ p, st: "waiting…" }));
+  const draw = () => ($("#dlgb").innerHTML = '<div class="tq">' + rows.map((r) => '<div class="k">' + esc(r.p.symbol) + "</div><div>" + r.st + "</div>").join("") + "</div>");
+  draw();
+  for (const r of rows) {
+    r.st = '<span class="mute">selling…</span>'; draw();
+    const x = await api("/api/trade", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ side: "sell", mint: r.p.mint, amount: 100 }) }).catch((e) => ({ error: e.message }));
+    const link = x.signature ? ' <a target="_blank" rel="noopener noreferrer" href="https://solscan.io/tx/' + esc(x.signature) + '">tx ↗</a>' : "";
+    r.st = x.ok ? '<span class="up">sold for ~' + sol(x.sol, 4) + " SOL</span>" + link : '<span class="down">' + esc(x.error || "failed") + "</span>" + link;
+    draw();
+  }
+  $("#dlgb").insertAdjacentHTML("beforeend", '<button class="btn" data-close style="width:100%">Done</button>');
+  sellingAll = false; tick();
+};
+
 // step 1: a fresh quote to confirm; step 2: the server quotes again, signs and sends
 let pending = null;
 async function openTrade(side, mint, amount) {
@@ -585,19 +629,44 @@ function fillSettings() {
   $("#k-on").checked = on;
   $("#k-on").disabled = !me.trade.wallet;
   $("#s-mb").value = me.trade.maxBuySol;
+  const auto = on && me.trade.auto;
+  $("#a-on").checked = auto;
+  $("#a-on").disabled = !on;
+  $("#a-st").className = "pill " + (auto ? "ok" : "");
+  $("#a-st").textContent = auto ? "on · " + me.trade.autoSol + " SOL per buy" : on ? "off" : "off · trading is off";
+  $("#a-sol").value = me.trade.autoSol;
+  $("#a-cap").value = me.trade.dailyCapSol;
+  $("#a-risk").checked = me.trade.skipRisky;
+  $("#a-today").textContent = "Today: " + me.trade.today.buys + " auto-buy" + (me.trade.today.buys === 1 ? "" : "s") + ", " + sol(me.trade.today.spent) + " of " + me.trade.dailyCapSol + " SOL.";
   $("#s-sl").value = me.trade.slippagePct;
-  $("#posnote").textContent = on ? "Sell buttons trade right here with " + short(me.trade.wallet) + ", after you confirm." : "“Sell” opens the token on GMGN. " + (me.trade.wallet ? "Trading on this site is turned off in Settings." : "To sell from this site, add your trading wallet’s key in Settings.");
+  $("#posnote").textContent = on ? "Sell buttons trade right here with " + short(me.trade.wallet) + ", after you confirm." + (auto ? " Auto-buy is on." : "") : "“Sell” opens the token on GMGN. " + (me.trade.wallet ? "Trading on this site is turned off in Settings." : "To sell from this site, add your trading wallet’s key in Settings.");
 }
 async function saveSettings(extra) {
   $("#setmsg").innerHTML = '<span class="mute">Saving…</span>';
-  const r = await api("/api/settings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Object.assign({ wallets: $("#s-w").value, copied: $("#s-c").value, tgChatId: $("#s-t").value, gmgnKey: $("#s-g").value, tradeKey: $("#s-k").value, maxBuySol: +$("#s-mb").value, slippagePct: +$("#s-sl").value }, extra)) });
+  const r = await api("/api/settings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Object.assign({ wallets: $("#s-w").value, copied: $("#s-c").value, tgChatId: $("#s-t").value, gmgnKey: $("#s-g").value, tradeKey: $("#s-k").value, maxBuySol: +$("#s-mb").value, slippagePct: +$("#s-sl").value,
+    autoSol: +$("#a-sol").value, dailyCapSol: +$("#a-cap").value, skipRisky: $("#a-risk").checked }, extra)) });
   if (r.error) { $("#setmsg").innerHTML = '<span class="pill high">' + esc(r.error) + "</span>"; return; }
   me.settings = r.settings; me.gmgn = r.gmgn; me.trade = r.trade; fillSettings();
   $("#setmsg").innerHTML = r.warning ? '<span class="pill warn">' + esc(r.warning) + "</span>" : '<span class="pill ok">Saved. Balances load within a minute.</span>';
 }
 $("#g-rm").onclick = () => { if (confirm("Remove your GMGN API key from this site?")) saveSettings({ gmgnKey: "", gmgnRemove: true }); };
+$("#a-on").onchange = () => {
+  if ($("#a-on").checked && !confirm("Turn auto-buy on? The site will spend " + $("#a-sol").value + " SOL each time a wallet you copy buys a new token, up to " + $("#a-cap").value + " SOL a day. Turn GMGN copy trade off first.")) { $("#a-on").checked = false; return; }
+  saveSettings({ auto: $("#a-on").checked });
+};
 $("#k-on").onchange = () => saveSettings({ tradeEnabled: $("#k-on").checked });
 $("#k-rm").onclick = () => { if (confirm("Remove the trading key from this site? Trading turns off.")) saveSettings({ tradeKey: "", tradeRemove: true }); };
+$("#pwf").onsubmit = async (e) => {
+  e.preventDefault();
+  const msg = (c, t) => ($("#pwmsg").innerHTML = '<span class="pill ' + c + '">' + esc(t) + "</span>");
+  if ($("#pw-n").value !== $("#pw-r").value) return msg("high", "The new passwords do not match");
+  if ($("#pw-n").value.length < 10) return msg("high", "At least 10 characters");
+  msg("", "Saving…");
+  const r = await api("/api/password", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ current: $("#pw-c").value, next: $("#pw-n").value }) });
+  if (r.error) return msg("high", r.error);
+  for (const id of ["#pw-c", "#pw-n", "#pw-r"]) $(id).value = "";
+  msg("ok", "Password changed");
+};
 $("#setf").onsubmit = (e) => { e.preventDefault(); saveSettings({}); };
 
 let busy = false, again = false;

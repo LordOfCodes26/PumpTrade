@@ -67,6 +67,23 @@ async function main(): Promise<void> {
       for (const p of heldPools) if (!want.has(p)) mentions.remove(p), heldPools.delete(p);
     },
   );
+  // automatic buys: a copied wallet bought, so buy the same token for each user with auto-buy on
+  engine.onCopiedBuy = (users, mint, tr) => {
+    for (const user of users) {
+      if (!trader.autoOn(user) || engine.holds(user, mint)) continue;
+      const high = engine.check(mint)?.signals.filter((x) => x.level === "high").map((x) => x.text) ?? [];
+      void trader.autoBuy(user, mint, high.length ? high.join(", ") : null).then((r) => {
+        const lead = `copied wallet ${tr.user.slice(0, 4)}… bought ${tr.sol.toFixed(2)} SOL`;
+        if ("result" in r) {
+          const x = r.result;
+          if (x.ok) engine.notify(user, "ok", mint, `auto-bought for ${x.sol} SOL (${lead})`);
+          // the same failure (e.g. not enough SOL) is said once per 10 min, not for every copied buy
+          else if (x.signature) engine.notify(user, "high", mint, `auto-buy not confirmed: ${x.error} (tx ${x.signature.slice(0, 8)}…)`);
+          else engine.notify(user, "high", mint, `auto-buy failed: ${x.error}`, `auto-fail:${(x.error ?? "").split(":")[0]}`, 10 * 60_000);
+        } else if (r.skipped) engine.notify(user, "warn", mint, `auto-buy skipped, ${r.skipped}`, `auto-skip:${r.skipped.split(" ")[0]}`, 10 * 60_000);
+      }, (e) => log.warn(`web: auto-buy for ${user}: ${e.message}`));
+    }
+  };
   const followCopied = () => {
     for (const s of Object.values(engine.settings)) for (const w of s.copied) mentions.add(w);
   };
@@ -217,6 +234,9 @@ async function main(): Promise<void> {
         const maxBuySol = Number(j.maxBuySol), slippagePct = Number(j.slippagePct);
         if (j.maxBuySol !== undefined && !(maxBuySol > 0 && maxBuySol <= 10)) return send(res, 400, { error: "Max buy is between 0 and 10 SOL" });
         if (j.slippagePct !== undefined && !(slippagePct >= 1 && slippagePct <= 50)) return send(res, 400, { error: "Slippage is between 1% and 50%" });
+        const autoSol = Number(j.autoSol), dailyCapSol = Number(j.dailyCapSol);
+        if (j.autoSol !== undefined && !(autoSol > 0 && autoSol <= (j.maxBuySol !== undefined ? maxBuySol : trader.info(user).maxBuySol))) return send(res, 400, { error: "SOL per auto-buy must be above 0 and at most your max per buy" });
+        if (j.dailyCapSol !== undefined && !(dailyCapSol > 0 && dailyCapSol <= 100)) return send(res, 400, { error: "Daily cap is between 0 and 100 SOL" });
         let warning = "";
         if (gmgnKey) {
           // check the key before saving it: a wrong key would only show up later as an error on the wallets page
@@ -232,8 +252,12 @@ async function main(): Promise<void> {
         if (gmgnKey) engine.setGmgnKey(user, gmgnKey);
         else if (j.gmgnRemove === true) engine.setGmgnKey(user, null);
         if (gmgnKey || newCopied) void engine.refreshGmgn(user);
+        const wasAuto = trader.autoOn(user);
         if (j.tradeRemove === true) trader.set(user, { key: null });
-        else trader.set(user, { key: kp ?? undefined, maxBuySol: j.maxBuySol !== undefined ? maxBuySol : undefined, slippagePct: j.slippagePct !== undefined ? slippagePct : undefined, enabled: typeof j.tradeEnabled === "boolean" ? j.tradeEnabled : undefined });
+        else trader.set(user, { key: kp ?? undefined, maxBuySol: j.maxBuySol !== undefined ? maxBuySol : undefined, slippagePct: j.slippagePct !== undefined ? slippagePct : undefined, enabled: typeof j.tradeEnabled === "boolean" ? j.tradeEnabled : undefined,
+          auto: typeof j.auto === "boolean" ? j.auto : undefined, skipRisky: typeof j.skipRisky === "boolean" ? j.skipRisky : undefined,
+          autoSol: j.autoSol !== undefined ? autoSol : undefined, dailyCapSol: j.dailyCapSol !== undefined ? dailyCapSol : undefined });
+        if (wasAuto !== trader.autoOn(user)) log.info(`web: ${user} turned auto-buy ${wasAuto ? "off" : "on"}`);
         if (typeof j.tradeEnabled === "boolean" && !kp) log.info(`web: ${user} turned trading ${j.tradeEnabled ? "on" : "off"}`);
         if (kp) log.info(`web: ${user} set trading wallet ${kp.publicKey.toBase58()}`);
         if (warning) return send(res, 200, { settings: s, gmgn: gmgnInfo(user), trade: trader.info(user), warning });
@@ -249,6 +273,14 @@ async function main(): Promise<void> {
         const wallets = engine.settings[user].wallets.map((w) => ({ wallet: w, at: engine.holdings.get(w)?.at ?? 0, error: engine.holdings.get(w)?.error ?? null, sol: engine.holdings.get(w)?.sol ?? null }));
         const results = await Promise.all(engine.resultsOf(user).slice(0, 30).map(named));
         return send(res, 200, { positions, wallets, results, alerts: engine.alertsFor(user, Number(url.searchParams.get("since") ?? 0)), solUsd: engine.solUsd });
+      }
+      case "/api/password": {
+        if (req.method !== "POST" || !String(req.headers["content-type"]).startsWith("application/json")) return send(res, 400, { error: "POST JSON" });
+        const j = JSON.parse(await body(req));
+        const err = auth.changePassword(req, String(j.current ?? ""), String(j.next ?? ""));
+        if (err) return send(res, 400, { error: err });
+        log.info(`web: ${user} changed their password`);
+        return send(res, 200, { ok: true });
       }
       case "/api/quote":
       case "/api/trade": {
