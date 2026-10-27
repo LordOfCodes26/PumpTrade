@@ -177,6 +177,8 @@ export class Engine {
 
   /** Called for each fresh buy of a copied wallet, with the users who copy it (automatic buys). */
   onCopiedBuy: (users: string[], mint: string, tr: Trade) => void = () => {};
+  /** A copied wallet sold a token this user holds; share is the part of its bag it sold (null: unknown). */
+  onCopiedSell: (user: string, mint: string, tr: Trade, share: number | null) => void = () => {};
 
   private rebuildSets(): void {
     this.own = new Set(Object.values(this.settings).flatMap((s) => s.wallets));
@@ -211,8 +213,10 @@ export class Engine {
     for (const user of holders) {
       const s = this.settings[user];
       if (!tr.buy && s.copied.includes(tr.user)) {
-        const share = heldBefore > 0 ? ` ${Math.round(Math.min(1, tr.tokens / heldBefore) * 100)}% of its bag` : "";
+        const part = heldBefore > 0 ? Math.min(1, tr.tokens / heldBefore) : null;
+        const share = part !== null ? ` ${Math.round(part * 100)}% of its bag` : "";
         this.alert(user, "high", tok, `copied wallet ${short(tr.user)} sold${share} (${tr.sol.toFixed(2)} SOL)`);
+        if (Date.now() - tr.t < 30_000) this.onCopiedSell(user, mint, tr, part);
       } else if (!tr.buy && isDev && tr.sol >= 0.05) {
         this.alert(user, "high", tok, `dev sold ${tr.sol.toFixed(2)} SOL`, "dev", 60_000);
       }
@@ -276,6 +280,15 @@ export class Engine {
     this.cooldown.set(key, Date.now());
     const tok = this.book.get(mint) ?? ({ mint, name: "", symbol: "" } as unknown as Token);
     this.alert(user, level, tok, text);
+  }
+
+  /** A buy made from the site: count the token as held now, not at the next balance refresh. */
+  markHeld(user: string, wallet: string, mint: string, tokens: number): void {
+    const h = this.holdings.get(wallet);
+    if (h && !h.items.has(mint)) h.items.set(mint, tokens);
+    if (!this.heldBy.has(mint)) this.heldBy.set(mint, new Set());
+    this.heldBy.get(mint)!.add(user);
+    this.onHeld(new Set(this.heldBy.keys()));
   }
 
   /** Does any of the user's wallets hold this token now? */

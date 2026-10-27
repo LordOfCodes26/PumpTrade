@@ -5,8 +5,8 @@
 // Limits per user: max SOL per buy and slippage; one trade at a time per user.
 // Auto-buy (off by default): when a copied wallet buys, buy the same token once with a fixed amount,
 // up to a daily SOL cap, skipping tokens the check marks as high risk.
-import { getBuyV3TokenAmountFromQuoteAmount, OnlinePumpSdk, PUMP_SDK, type FeeConfig, type Global } from "@pump-fun/pump-sdk";
-import { ComputeBudgetProgram, Connection, Keypair, PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
+import { getBuyV3TokenAmountFromQuoteAmount, getSellSolAmountFromTokenAmount, OnlinePumpSdk, PUMP_SDK, type FeeConfig, type Global } from "@pump-fun/pump-sdk";
+import { ComputeBudgetProgram, Connection, Keypair, PublicKey, SystemProgram, TransactionInstruction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import BN from "bn.js";
 import bs58 from "bs58";
 import { appendFileSync, chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -38,8 +38,9 @@ export interface TradeConf {
   enabled?: boolean; // missing = on
   senderTip?: number; // SOL tip per pump.fun buy for Helius Sender; 0 or missing = off
   auto?: boolean; autoSol?: number; dailyCapSol?: number; skipRisky?: boolean; // auto-buy
+  followSells?: boolean; // sell when a copied wallet sells
 }
-export interface AutoChange { auto?: boolean; autoSol?: number; dailyCapSol?: number; skipRisky?: boolean }
+export interface AutoChange { auto?: boolean; autoSol?: number; dailyCapSol?: number; skipRisky?: boolean; followSells?: boolean }
 interface AutoState { day: string; spent: number; buys: number; mints: Record<string, number> } // mint -> when bought
 export interface Quote { side: "buy" | "sell"; mint: string; inAmount: string; outAmount: string; minOut: string; impactPct: number; route: string; tokens?: string; jup: any }
 export interface TradeResult {
@@ -48,7 +49,7 @@ export interface TradeResult {
 }
 
 export const DEFAULT_LIMITS = { maxBuySol: 0.1, slippagePct: 20 };
-export const DEFAULT_AUTO = { auto: false, autoSol: 0.02, dailyCapSol: 0.3, skipRisky: true };
+export const DEFAULT_AUTO = { auto: false, autoSol: 0.02, dailyCapSol: 0.3, skipRisky: true, followSells: false };
 const today = () => new Date().toISOString().slice(0, 10);
 
 export class Trader {
@@ -60,6 +61,8 @@ export class Trader {
   // kept warm so a buy needs a single RPC call: pump.fun's global state and fees, and a recent blockhash
   private pump: { global: Global; fees: FeeConfig | null; at: number } | null = null;
   private blockhash: { hash: string; at: number } | null = null;
+  onBought: (user: string, wallet: string, mint: string, tokens: number) => void = () => {}; // tokens in base units
+  private mintPrograms = new Map<string, PublicKey>(); // mint -> its token program, which never changes
   private costs = new Map<string, { buySol: number; sellSol: number; bought: number; sold: number }>(); // `${wallet}:${mint}`, from the site's own trades
 
   constructor(private httpUrl: string) {
@@ -97,7 +100,7 @@ export class Trader {
     const c = this.conf[user];
     const a = this.autoOf(user);
     const auto = { auto: c?.auto ?? DEFAULT_AUTO.auto, autoSol: c?.autoSol ?? DEFAULT_AUTO.autoSol, dailyCapSol: c?.dailyCapSol ?? DEFAULT_AUTO.dailyCapSol,
-      skipRisky: c?.skipRisky ?? DEFAULT_AUTO.skipRisky, today: { spent: +a.spent.toFixed(4), buys: a.buys } };
+      skipRisky: c?.skipRisky ?? DEFAULT_AUTO.skipRisky, followSells: c?.followSells ?? DEFAULT_AUTO.followSells, today: { spent: +a.spent.toFixed(4), buys: a.buys } };
     return c ? { wallet: this.keypair(user)!.publicKey.toBase58(), enabled: c.enabled !== false, maxBuySol: c.maxBuySol, slippagePct: c.slippagePct, senderTip: c.senderTip ?? 0, ...auto }
       : { wallet: null, enabled: false, ...DEFAULT_LIMITS, senderTip: 0, ...auto };
   }
@@ -123,7 +126,7 @@ export class Trader {
       if (change.slippagePct !== undefined) c.slippagePct = change.slippagePct;
       if (change.enabled !== undefined) c.enabled = change.enabled;
       if (change.senderTip !== undefined) c.senderTip = change.senderTip;
-      for (const k of ["auto", "autoSol", "dailyCapSol", "skipRisky"] as const) if (change[k] !== undefined) (c as any)[k] = change[k];
+      for (const k of ["auto", "autoSol", "dailyCapSol", "skipRisky", "followSells"] as const) if (change[k] !== undefined) (c as any)[k] = change[k];
       this.conf[user] = c;
     }
     writeFileSync(FILE, JSON.stringify(this.conf, null, 2), { mode: 0o600 });
@@ -146,6 +149,15 @@ export class Trader {
   autoOn(user: string): boolean {
     const c = this.conf[user];
     return !!c && c.enabled !== false && !!c.auto;
+  }
+
+  followsSells(user: string): boolean {
+    const c = this.conf[user];
+    return !!c && c.enabled !== false && !!c.followSells;
+  }
+
+  isBusy(user: string): boolean {
+    return this.busy.has(user);
   }
 
   /**
@@ -198,6 +210,7 @@ export class Trader {
     // the mint's owner is its token program (classic or Token-2022): read alongside the curve
     const [st, mintInfo] = await Promise.all([this.sdk.fetchBuyState(mintKey, kp.publicKey).catch(() => null), this.conn.getAccountInfo(mintKey).catch(() => null)]);
     if (!st || !mintInfo || st.bondingCurve.complete) return null;
+    this.mintPrograms.set(mint, mintInfo.owner);
     const quoteAmount = new BN(lamports.toString());
     let amount: BN, ixs;
     try {
@@ -211,6 +224,40 @@ export class Trader {
       log.warn(`web: pump.fun buy of ${mint} not built (${e.message}), using Jupiter`);
       return null;
     }
+    return { raw: this.signFast(kp, ixs, tipSol), tokens: BigInt(amount.toString()) };
+  }
+
+  /** A pump.fun curve sell of `pct` percent of the wallet's tokens, built here like fastBuy. Null: not on the curve. */
+  private async fastSell(kp: Keypair, mint: string, pct: number, slippagePct: number, tipSol: number): Promise<{ raw: string; tokens: bigint; sol: number } | null> {
+    if (!this.pump || !this.blockhash || Date.now() - this.blockhash.at > 50_000) await this.warm();
+    const { global, fees } = this.pump!;
+    if (!fees) return null;
+    const mintKey = new PublicKey(mint);
+    // the sell state looks up the wallet's token account, so it needs the mint's token program first (classic or Token-2022)
+    const tokenProgram = this.mintPrograms.get(mint) ?? (await this.conn.getAccountInfo(mintKey).catch(() => null))?.owner;
+    if (tokenProgram) this.mintPrograms.set(mint, tokenProgram);
+    const [st, held] = await Promise.all([
+      tokenProgram ? this.sdk.fetchSellState(mintKey, kp.publicKey, tokenProgram).catch(() => null) : null, this.tokenBalance(kp.publicKey.toBase58(), mint),
+    ]);
+    if (!held) throw new Error("This wallet holds none of this token");
+    if (!st || !tokenProgram || st.bondingCurve.complete) return null;
+    const tokens = pct >= 100 ? held : (held * BigInt(Math.round(pct * 100))) / 10_000n;
+    const amount = new BN(tokens.toString());
+    let quoteAmount: BN, ixs;
+    try {
+      quoteAmount = getSellSolAmountFromTokenAmount({ global, feeConfig: fees, mintSupply: st.bondingCurve.tokenTotalSupply, bondingCurve: st.bondingCurve, amount });
+      ixs = await PUMP_SDK.sellV3Instructions({
+        bondingCurve: st.bondingCurve, mint: mintKey, user: kp.publicKey, amount, quoteAmount,
+        slippage: slippagePct, tokenProgram, quoteTokenProgram: st.quoteTokenProgram,
+      });
+    } catch (e: any) {
+      log.warn(`web: pump.fun sell of ${mint} not built (${e.message}), using Jupiter`);
+      return null;
+    }
+    return { raw: this.signFast(kp, ixs, tipSol), tokens, sol: +(Number(quoteAmount.toString()) / 1e9).toFixed(6) };
+  }
+
+  private signFast(kp: Keypair, ixs: TransactionInstruction[], tipSol: number): string {
     const msg = new TransactionMessage({
       payerKey: kp.publicKey, recentBlockhash: this.blockhash!.hash,
       instructions: [
@@ -224,7 +271,7 @@ export class Trader {
     }).compileToV0Message();
     const tx = new VersionedTransaction(msg);
     tx.sign([kp]);
-    return { raw: Buffer.from(tx.serialize()).toString("base64"), tokens: BigInt(amount.toString()) };
+    return Buffer.from(tx.serialize()).toString("base64");
   }
 
   private keypair(user: string): Keypair | null {
@@ -282,6 +329,9 @@ export class Trader {
         const [fast, bal] = await Promise.all([this.fastBuy(kp, mint, lamports, c.slippagePct, c.senderTip ?? 0), this.rpc("getBalance", [kp.publicKey.toBase58(), { commitment: "processed" }])]);
         if (bal.value < (amount + (c.senderTip ?? 0)) * 1e9 + 5_000_000) throw new Error(`Not enough SOL: the wallet has ${(bal.value / 1e9).toFixed(3)} SOL (keep ~0.005 for fees)`);
         if (fast) (raw = fast.raw), (tokensOut = fast.tokens), (out.route = c.senderTip ? "pump.fun+sender" : "pump.fun"), (out.sol = amount);
+      } else if (side === "sell" && c && kp && c.enabled !== false && amount > 0 && amount <= 100) {
+        const fast = await this.fastSell(kp, mint, amount, c.slippagePct, c.senderTip ?? 0);
+        if (fast) (raw = fast.raw), (tokensOut = fast.tokens), (out.route = c.senderTip ? "pump.fun+sender" : "pump.fun"), (out.sol = fast.sol);
       }
       if (raw && c?.senderTip) out.signature = await this.sendBoth(raw);
       else if (raw) out.signature = await this.rpc("sendTransaction", [raw, { encoding: "base64", skipPreflight: true, maxRetries: 0 }]);
@@ -322,6 +372,7 @@ export class Trader {
       this.busy.delete(user);
       const wallet = this.keypair(user)?.publicKey.toBase58() ?? null;
       if (out.ok && wallet) this.addCost(wallet, out);
+      if (out.ok && wallet && side === "buy") this.onBought(user, wallet, mint, (out.tokens ?? 0) * 1e6);
       appendFileSync(TRADE_LOG, JSON.stringify({ t: Date.now(), user, wallet, ...out }) + "\n");
       log.info(`web: ${user} ${side} ${mint} via ${out.route ?? "-"}${out.sendMs != null ? ` sent in ${out.sendMs} ms` : ` stopped after ${Date.now() - t0} ms`} ${out.ok ? "ok" : `failed: ${out.error}`} ${out.signature ?? ""}`);
     }

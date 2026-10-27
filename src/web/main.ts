@@ -22,7 +22,7 @@ import { Auth } from "./auth";
 import { Engine, isAddress, type Settings } from "./engine";
 import { ICON_SVG } from "./icon";
 import { APP, LOGIN } from "./page";
-import { SENDER_TIPS, Trader } from "./trade";
+import { SENDER_TIPS, Trader, type TradeResult } from "./trade";
 
 const WSOL = "So11111111111111111111111111111111111111112";
 const env = (k: string, def = "") => (process.env[k] ?? def).trim();
@@ -82,6 +82,21 @@ async function main(): Promise<void> {
     },
   );
   engine.siteCost = (wallet, mint) => trader.cost(wallet, mint);
+  trader.onBought = (user, wallet, mint, tokens) => engine.markHeld(user, wallet, mint, tokens);
+  // automatic sells: a copied wallet sold a token the user holds, so sell the same part of the user's bag
+  engine.onCopiedSell = (user, mint, tr, share) => {
+    if (!trader.followsSells(user)) return;
+    const lead = `copied wallet ${tr.user.slice(0, 4)}… sold ${share !== null ? `${Math.round(share * 100)}% of its bag` : `${tr.sol.toFixed(2)} SOL`}`;
+    if (share !== null && share < 0.1) return engine.notify(user, "warn", mint, `not following a small sell (${lead}); a sell this small costs more in fees than it saves`, "follow-small", 10 * 60_000);
+    const pct = share === null || share >= 0.9 ? 100 : Math.round(share * 100); // its whole bag or unknown: sell all
+    void (async () => {
+      for (let i = 0; i < 10 && trader.isBusy(user); i++) await new Promise((r) => setTimeout(r, 500)); // another trade is being sent
+      const x = await trader.trade(user, "sell", mint, pct).catch((e: Error) => ({ ok: false, error: e.message, signature: null }) as TradeResult);
+      if (x.ok) engine.notify(user, "ok", mint, `auto-sold ${pct}% for ${x.sol} SOL (${lead}; sent in ${x.sendMs} ms via ${x.route})`);
+      else if (x.signature) engine.notify(user, "high", mint, `auto-sell not confirmed: ${x.error} (tx ${x.signature.slice(0, 8)}…). Check the token and sell by hand if needed.`);
+      else engine.notify(user, "high", mint, `auto-sell failed: ${x.error} (${lead}). Sell by hand if you want out.`);
+    })();
+  };
   // automatic buys: a copied wallet bought, so buy the same token for each user with auto-buy on
   engine.onCopiedBuy = (users, mint, tr) => {
     for (const user of users) {
@@ -272,11 +287,13 @@ async function main(): Promise<void> {
         else if (j.gmgnRemove === true) engine.setGmgnKey(user, null);
         if (gmgnKey || newCopied) void engine.refreshGmgn(user);
         const wasAuto = trader.autoOn(user);
+        const wasFollow = trader.followsSells(user);
         if (j.tradeRemove === true) trader.set(user, { key: null });
         else trader.set(user, { key: kp ?? undefined, maxBuySol: j.maxBuySol !== undefined ? maxBuySol : undefined, slippagePct: j.slippagePct !== undefined ? slippagePct : undefined, enabled: typeof j.tradeEnabled === "boolean" ? j.tradeEnabled : undefined,
-          auto: typeof j.auto === "boolean" ? j.auto : undefined, skipRisky: typeof j.skipRisky === "boolean" ? j.skipRisky : undefined,
+          auto: typeof j.auto === "boolean" ? j.auto : undefined, followSells: typeof j.followSells === "boolean" ? j.followSells : undefined, skipRisky: typeof j.skipRisky === "boolean" ? j.skipRisky : undefined,
           autoSol: j.autoSol !== undefined ? autoSol : undefined, senderTip: j.senderTip !== undefined ? senderTip : undefined, dailyCapSol: j.dailyCapSol !== undefined ? dailyCapSol : undefined });
         if (wasAuto !== trader.autoOn(user)) log.info(`web: ${user} turned auto-buy ${wasAuto ? "off" : "on"}`);
+        if (wasFollow !== trader.followsSells(user)) log.info(`web: ${user} turned follow sells ${wasFollow ? "off" : "on"}`);
         if (typeof j.tradeEnabled === "boolean" && !kp) log.info(`web: ${user} turned trading ${j.tradeEnabled ? "on" : "off"}`);
         if (kp) log.info(`web: ${user} set trading wallet ${kp.publicKey.toBase58()}`);
         if (warning) return send(res, 200, { settings: s, gmgn: gmgnInfo(user), trade: trader.info(user), warning });

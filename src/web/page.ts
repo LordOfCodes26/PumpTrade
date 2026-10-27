@@ -197,11 +197,12 @@ details{margin-top:10px}summary{cursor:pointer;color:var(--accent);font-size:13p
       <select id="s-tip" style="max-width:360px"><option value="0">Off</option><option value="0.0002">On · tip 0.0002 SOL (fewer routes)</option><option value="0.001">On · tip 0.001 SOL (every route, fastest)</option></select></label>
     <div class="autoset"><div style="display:flex;align-items:center;gap:10px"><b>Auto-buy</b> <span id="a-st" class="pill"></span>
       <label class="switch" title="Turn auto-buy on or off"><input type="checkbox" id="a-on"><i></i></label></div>
-      <div class="faint" style="font-size:12px;margin:4px 0 10px">When a wallet you copy buys a token, this site buys it too, once per token, with the wallet above. Turn GMGN’s copy trade off, or both will buy. Selling stays with you: use the Sell buttons and the alerts.</div>
+      <div class="faint" style="font-size:12px;margin:4px 0 10px">When a wallet you copy buys a token, this site buys it too, once per token, with the wallet above. Turn GMGN’s copy trade off, or both will buy.</div>
       <div style="display:flex;gap:16px;flex-wrap:wrap">
         <label>SOL per auto-buy <span>At most your max per buy.</span><input id="a-sol" type="number" min="0.001" step="0.001" style="max-width:140px"></label>
         <label>Daily cap (SOL) <span>Stops auto-buying for the day.</span><input id="a-cap" type="number" min="0.01" step="0.01" style="max-width:140px"></label></div>
       <label class="chk"><input type="checkbox" id="a-risk"> Skip high-risk tokens <span>(dev sold out, dumping, high dump risk)</span></label>
+      <label class="chk"><input type="checkbox" id="a-follow"> Sell when a copied wallet sells <span>(the same part of your bag; all of it when they sell 90% or more; sells under 10% are skipped. Works for any token you hold, even with auto-buy off.)</span></label>
       <div class="faint" style="font-size:12px" id="a-today"></div></div></div>
   <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><button class="btn primary">Save settings</button><span id="setmsg"></span></div></form></div>
 <div class="card" style="margin-top:16px"><div class="head"><h2>Change password</h2></div><form id="pwf" class="form">
@@ -639,15 +640,16 @@ function fillSettings() {
   $("#a-sol").value = me.trade.autoSol;
   $("#a-cap").value = me.trade.dailyCapSol;
   $("#a-risk").checked = me.trade.skipRisky;
+  $("#a-follow").checked = me.trade.followSells;
   $("#a-today").textContent = "Today: " + me.trade.today.buys + " auto-buy" + (me.trade.today.buys === 1 ? "" : "s") + ", " + sol(me.trade.today.spent) + " of " + me.trade.dailyCapSol + " SOL.";
   $("#s-sl").value = me.trade.slippagePct;
   $("#s-tip").value = String(me.trade.senderTip || 0);
-  $("#posnote").textContent = on ? "Sell buttons trade right here with " + short(me.trade.wallet) + ", after you confirm." + (auto ? " Auto-buy is on." : "") : "“Sell” opens the token on GMGN. " + (me.trade.wallet ? "Trading on this site is turned off in Settings." : "To sell from this site, add your trading wallet’s key in Settings.");
+  $("#posnote").textContent = on ? "Sell buttons trade right here with " + short(me.trade.wallet) + ", after you confirm." + (auto ? " Auto-buy is on." : "") + (me.trade.followSells ? " Following copied wallet sells." : "") : "“Sell” opens the token on GMGN. " + (me.trade.wallet ? "Trading on this site is turned off in Settings." : "To sell from this site, add your trading wallet’s key in Settings.");
 }
 async function saveSettings(extra) {
   $("#setmsg").innerHTML = '<span class="mute">Saving…</span>';
   const r = await api("/api/settings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Object.assign({ wallets: $("#s-w").value, copied: $("#s-c").value, tgChatId: $("#s-t").value, gmgnKey: $("#s-g").value, tradeKey: $("#s-k").value, maxBuySol: +$("#s-mb").value, slippagePct: +$("#s-sl").value, senderTip: +$("#s-tip").value,
-    autoSol: +$("#a-sol").value, dailyCapSol: +$("#a-cap").value, skipRisky: $("#a-risk").checked }, extra)) });
+    autoSol: +$("#a-sol").value, dailyCapSol: +$("#a-cap").value, skipRisky: $("#a-risk").checked, followSells: $("#a-follow").checked }, extra)) });
   if (r.error) {
     $("#setmsg").innerHTML = '<span class="pill high">' + esc(r.error) + "</span>";
     // nothing was saved: the switches go back to what is saved, and the wrong field gets the focus
