@@ -151,6 +151,8 @@ dialog::backdrop{background:#05070bb3;backdrop-filter:blur(2px)}
 @media (max-width:640px){.bwg{grid-template-columns:1fr 1fr}.bwg .r{text-align:left}}.trow.s .pnl{font-size:13.5px}
 .res{display:inline-block;font-size:10.5px;font-weight:800;letter-spacing:.5px;padding:1px 6px;border-radius:5px;margin-right:8px;vertical-align:1px}.res.win{background:var(--up-bg);color:var(--up)}.res.loss{background:var(--down-bg);color:var(--down)}
 .tsec h3 b{font-weight:700}
+.hist{margin-top:16px}.hist .res{margin-right:6px}
+@media (max-width:640px){.hist .opt,.hist .toklink .faint{display:none}.hist th,.hist td{padding:9px 6px}}
 details{margin-top:10px}summary{cursor:pointer;color:var(--accent);font-size:13px;font-weight:600;padding:8px 2px;list-style:none}summary::-webkit-details-marker{display:none}summary::before{content:"▸ "}details[open]>summary::before{content:"▾ "}
 @media (max-width:640px){.trow{grid-template-columns:minmax(0,1fr) auto}.tc{grid-column:1/-1;justify-content:flex-start;margin-top:-4px}}
 .toklink{color:inherit}.toklink:hover b{color:var(--accent);text-decoration:underline}
@@ -179,6 +181,8 @@ details{margin-top:10px}summary{cursor:pointer;color:var(--accent);font-size:13p
     <div class="card side"><div class="head"><h2>Alerts</h2><span class="mute" id="acount" style="font-size:12px"></span></div>
       <div class="feed" id="alerts"><div class="empty" style="padding:20px 0"><b>No alerts yet</b>You get one when a wallet you copy sells, the dev sells, or a token you hold is dumped.</div></div></div>
   </div>
+  <div class="card hist"><div class="head"><h2>History</h2><span id="histinfo" class="mute" style="font-size:12px"></span></div>
+    <div id="hist"><div class="empty">Loading…</div></div></div>
 </section>
 <section id="t-wallets" class="hidden"><div id="wal"></div></section>
 <section id="t-check" class="hidden"><div class="card"><div class="head"><h2>Check a token</h2></div>
@@ -349,12 +353,23 @@ function cmpLine(p) {
   else if (q) parts.push('<span class="faint">Liquidity loading…</span>');
   return '<div class="cmp">' + parts.join("") + "</div>";
 }
-// my own ended positions (sold out after a buy the site saw)
-function myResults(R) {
-  if (!R || !R.length) return "";
-  const total = R.reduce((a, t) => a + t.position.pnlSol, 0), wins = R.filter((t) => t.position.pnlSol >= 0).length;
-  return '<div class="tsec"><h3>Your results <span>' + R.length + " ended · " + wins + " won · " + (R.length - wins) + ' lost · <b class="' + cls(total) + '">' + sgn(total, 2) + " SOL</b></span></h3>" +
-    R.slice(0, 5).map((t) => tokRow(t, false)).join("") + (R.length > 5 ? fold("myres", "Show " + (R.length - 5) + " more results", R.slice(5).map((t) => tokRow(t, false)).join("")) : "") + "</div>";
+// my own ended trades (sold out after a buy read from the chain), newest first
+const heldFor = (ms) => (ms < 60000 ? Math.round(ms / 1000) + "s" : dur(ms / 1000));
+function histRow(t) {
+  const p = t.position;
+  return "<tr><td>" + (p.pnlSol >= 0 ? '<span class="res win">WIN</span>' : '<span class="res loss">LOSS</span>') + ext(tokUrl(t.mint), "<b>" + esc(t.symbol) + '</b> <span class="faint">' + esc((t.name || "").slice(0, 22)) + "</span>", "toklink") + "</td>" +
+    '<td class="r opt">' + sol(p.buySol, 3) + '</td><td class="r opt">' + sol(p.buySol + p.pnlSol, 3) + "</td>" +
+    '<td class="r ' + cls(p.pnlSol) + '"><b>' + sgn(p.pnlSol, 3) + "</b></td>" +
+    '<td class="r ' + cls(p.pnlSol) + '">' + (p.pnlPct != null ? sgn(p.pnlPct, 0) + "%" : "—") + "</td>" +
+    '<td class="r mute opt">' + heldFor(t.lastT - t.firstT) + '</td><td class="r mute">' + ago(t.lastT) + '<span class="opt"> ago</span></td></tr>';
+}
+function history(R) {
+  if (!R || !R.length) { $("#histinfo").textContent = ""; $("#hist").innerHTML = '<div class="empty"><b>No ended trades yet</b>Tokens you bought and sold out of in the last 7 days show up here.</div>'; return; }
+  const total = R.reduce((a, t) => a + t.position.pnlSol, 0), spent = R.reduce((a, t) => a + t.position.buySol, 0), wins = R.filter((t) => t.position.pnlSol >= 0).length;
+  $("#histinfo").innerHTML = R.length + " ended · " + wins + " won · " + (R.length - wins) + ' lost · <b class="' + cls(total) + '">' + sgn(total, 3) + " SOL</b>" + (spent > 0 ? ' <span class="' + cls(total) + '">(' + sgn((total / spent) * 100, 0) + "%)</span>" : "") + " · last 7 days";
+  const table = (rows) => '<div class="scroll"><table><thead><tr><th>Token</th><th class="r opt">Bought</th><th class="r opt">Sold</th><th class="r">P&amp;L SOL</th><th class="r">%</th><th class="r opt">Held</th><th class="r">Ended</th></tr></thead><tbody>' + rows.map(histRow).join("") + "</tbody></table></div>";
+  $("#hist").innerHTML = table(R.slice(0, 15)) + (R.length > 15 ? fold("hist", "Show " + (R.length - 15) + " more", table(R.slice(15))) : "") +
+    '<div class="faint" style="font-size:12px;margin-top:8px">Amounts are the trade itself, before network and priority fees. Read from the chain every 10 minutes.</div>';
 }
 
 async function positions() {
@@ -386,8 +401,9 @@ async function positions() {
   $("#k-ns").textContent = dust.length ? "+ " + dust.length + " dust" : d.wallets.length + " wallet" + (d.wallets.length === 1 ? "" : "s");
   $("#k-hot").innerHTML = d.wallets.length ? '<span class="' + (hot ? "down" : "up") + '">' + hot + "</span>" : "—";
   $("#posinfo").innerHTML = (oldest ? "balances " + ago(oldest) + " ago" : d.wallets.length ? "loading balances…" : "") + (errs.length ? ' · <span class="down">' + esc(errs.join("; ")) + "</span>" : "");
+  history(d.wallets.length ? d.results : null);
   if (!d.wallets.length) { $("#pos").innerHTML = '<div class="empty"><b>No wallets yet</b>Add your copy-trade wallet in <a href="#" data-go="settings">Settings</a>.</div>'; return; }
-  if (!d.positions.length) { $("#pos").innerHTML = '<div class="empty"><b>No tokens right now</b>New buys from your copy trade show up here within ~20 s.</div>' + myResults(d.results); return; }
+  if (!d.positions.length) { $("#pos").innerHTML = '<div class="empty"><b>No tokens right now</b>New buys from your copy trade show up here within ~20 s.</div>'; return; }
   $("#pos").innerHTML = (live.length ? "" : '<div class="empty"><b>Nothing worth more than 0.001 SOL</b></div>') + live.map((p) => {
     const s = p.summary;
     const extra = (s && !s.live ? '<span class="pill">price may lag</span>' : "") + (!s ? '<span class="pill">waiting for trades</span>' : "");
@@ -406,7 +422,7 @@ async function positions() {
       '<div class="st">' + posStatus(p) + "</div>" +
       '<div class="acts">' + (canTrade(p.wallet) ? sellPos(p.mint) : ext(tokUrl(p.mint), "Sell on " + esc(me.links[0].label) + " ↗", "btn sell")) + "</div>" +
       fold("pos:" + p.mint, "Details", more) + "</div>";
-  }).join("") + (dust.length ? '<div class="dust">' + dust.length + " dust / no price: " + dust.slice(0, 40).map((p) => ext(tokUrl(p.mint), esc(p.symbol), "")).join(", ") + (dust.length > 40 ? " …" : "") + "</div>" : "") + myResults(d.results);
+  }).join("") + (dust.length ? '<div class="dust">' + dust.length + " dust / no price: " + dust.slice(0, 40).map((p) => ext(tokUrl(p.mint), esc(p.symbol), "")).join(", ") + (dust.length > 40 ? " …" : "") + "</div>" : "");
 }
 
 // small line chart of SOL balance samples, green when it ends higher than it started

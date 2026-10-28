@@ -284,9 +284,11 @@ async function main(): Promise<void> {
         }
         const s: Settings = { wallets, copied, tgChatId };
         const newCopied = copied.some((w) => !engine.settings[user].copied.includes(w));
+        const newOwn = wallets.some((w) => !engine.settings[user].wallets.includes(w));
         engine.saveSettings(user, s);
         followCopied();
-        if (newCopied) sampleSol(), syncCopied();
+        if (newCopied) sampleSol();
+        if (newCopied || newOwn) syncCopied();
         if (gmgnKey) engine.setGmgnKey(user, gmgnKey);
         else if (j.gmgnRemove === true) engine.setGmgnKey(user, null);
         if (gmgnKey || newCopied) void engine.refreshGmgn(user);
@@ -311,7 +313,8 @@ async function main(): Promise<void> {
         const all = engine.positions(user); // sorted by value; names only for the top ones (one RPC call each)
         const positions = [...(await Promise.all(all.slice(0, 60).map(named))), ...all.slice(60)];
         const wallets = engine.settings[user].wallets.map((w) => ({ wallet: w, at: engine.holdings.get(w)?.at ?? 0, error: engine.holdings.get(w)?.error ?? null, sol: engine.holdings.get(w)?.sol ?? null }));
-        const results = await Promise.all(engine.resultsOf(user).slice(0, 30).map(named));
+        const ended = engine.resultsOf(user).slice(0, 100);
+        const results = [...(await Promise.all(ended.slice(0, 30).map(named))), ...ended.slice(30)];
         return send(res, 200, { positions, wallets, results, alerts: engine.alertsFor(user, Number(url.searchParams.get("since") ?? 0)), solUsd: engine.solUsd });
       }
       case "/api/password": {

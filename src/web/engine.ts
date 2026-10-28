@@ -16,6 +16,7 @@ const DIR = "data/web";
 const SETTINGS = `${DIR}/settings.json`;
 const SOL_HISTORY = `${DIR}/sol_history.json`;
 const SOL_KEEP_MS = 7 * 86_400_000;
+const OWN_HISTORY_MS = 7 * 86_400_000; // how far back the users' own wallets are read from the chain
 const GMGN_KEYS = `${DIR}/gmgn_keys.json`; // user -> GMGN API key; owner-only file, never sent to the browser
 const GMGN_GAP_MS = 2_000; // wallet_stats weighs 3 of the free plan's 5 per second
 // a smart wallet: profitable (on the smart list: 7-day profit of 2+ SOL) and at least this much in the account (SOL balance)
@@ -243,7 +244,7 @@ export class Engine {
 
   /** Trades of `wallets` from the raw trade log (for wallets added after the start). */
   /**
-   * The copied wallets' trades read back from the chain: the shared pump.fun stream drops some, and a
+   * The copied (and own) wallets' trades read back from the chain: the shared pump.fun stream drops some, and a
    * restart rebuilds from what it saved. Each transaction is read once; trades already seen live are
    * not counted twice (same token, side and amount).
    */
@@ -259,9 +260,12 @@ export class Engine {
   }
 
   private async syncAll(hours: number): Promise<void> {
-    for (const w of [...this.copied]) {
+    // the users' own wallets too, over a week: their ended trades are the History list
+    const wallets = new Map([...this.own].map((w) => [w, OWN_HISTORY_MS]));
+    for (const w of this.copied) wallets.set(w, Math.max(wallets.get(w) ?? 0, hours * 3600_000));
+    for (const [w, span] of wallets) {
       try {
-        await this.syncWallet(w, Date.now() - hours * 3600_000);
+        await this.syncWallet(w, Date.now() - span);
       } catch (e: any) {
         log.warn(`web: chain sync of ${w}: ${e.message}`);
       }
@@ -755,7 +759,7 @@ export class Engine {
   }
 
   /** One row per token a copied wallet traded, newest activity first: where it stands and the check. */
-  private tokensOf(user: string, w: string, positionOf: (w: string, mint: string) => ReturnType<Engine["positionOf"]>, signalsOf: (mint: string) => Signal[] | null) {
+  private tokensOf(user: string, w: string, positionOf: (w: string, mint: string) => ReturnType<Engine["positionOf"]>, signalsOf: (mint: string) => Signal[] | null, limit = 50) {
     const by = new Map<string, { firstT: number; lastT: number; buys: number; sells: number }>();
     for (const tr of this.walletTrades.get(w) ?? []) {
       const x = by.get(tr.mint) ?? { firstT: tr.t, lastT: tr.t, buys: 0, sells: 0 };
@@ -764,7 +768,7 @@ export class Engine {
       else x.sells++;
       by.set(tr.mint, x);
     }
-    return [...by].sort((a, b) => b[1].lastT - a[1].lastT).slice(0, 50).map(([mint, x]) => {
+    return [...by].sort((a, b) => b[1].lastT - a[1].lastT).slice(0, limit).map(([mint, x]) => {
       const tok = this.book.get(mint);
       return { mint, symbol: symbolOf(tok, mint), name: tok?.name ?? "", ...x, position: positionOf(w, mint), signals: signalsOf(mint), big: this.bigCount(mint, w, user) };
     });
@@ -829,7 +833,7 @@ export class Engine {
       if (!positions.has(k)) positions.set(k, this.positionOf(w, mint));
       return positions.get(k)!;
     };
-    return this.settings[user].wallets.flatMap((w) => this.tokensOf(user, w, positionOf, () => null))
+    return this.settings[user].wallets.flatMap((w) => this.tokensOf(user, w, positionOf, () => null, 300))
       .filter((t) => t.position?.status === "out").sort((a, b) => b.lastT - a.lastT);
   }
 
