@@ -143,6 +143,11 @@ buy signal survives costs, but the dump risk (chance of halving within 5 min) is
 model goes to `data/signal_models.json`; the checker report and the website show it for curve tokens
 whose launch we saw, up to 6 h old (`src/signals.ts`). Re-run it to retrain; services reload the file.
 
+`python/.venv/bin/python python/devlab.py` (dev-history lab) adds the creator's and the team's record
+(earlier launches by the creator wallet, or linked by shared first-second buyers) to the same test.
+Result (2026-10-27): no buy edge; tokens from creators with a past 100 SOL token did worse (−17% at
+30 min vs −7%), and the dump risk did not improve, so nothing is exported.
+
 ## Token checker bot
 
 A separate public Telegram bot (`src/checker/`, `npm run checker`, `deploy/pumpcheck.service`) in
@@ -177,7 +182,9 @@ migrates. Trade buttons come from `CHECKER_LINKS` (referral links go there).
   the bot is an admin, it posts dev sell-outs (the dev of a token with >= 30 SOL of buys sold >= 90% of its
   bag for >= 2 SOL; about 24 a day, at most 3 an hour) with the full report, the tokens that graduated every
   2 hours, smart-wallet dumps (2+ smart wallets each sold half or more of their bag within 30 min; about
-  9 a day), and a daily recap at 00:00 UTC. Token links in posts open the bot with `?start=c_<mint>`, which
+  9 a day), dump-warning hits (each token is rated once at 60 SOL; a high rating followed by halving within
+  5 min, at least 30 s later, at most one an hour, with the day's halving rate of high-rated vs other
+  tokens: 46% vs 16% on 2026-10-26), and a daily recap at 00:00 UTC. Token links in posts open the bot with `?start=c_<mint>`, which
   runs the check; those users count as source "channel".
 
 ## PumpSwap (after migration)
