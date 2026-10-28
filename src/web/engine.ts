@@ -888,7 +888,7 @@ export function signals(s: Summary, copiedSells: { t: number; share: number | nu
     out.push({ level: "high", text: all ? "copied wallet sold out" : "copied wallet selling" });
   }
   if (s.net60s <= -s.dumpAt) out.push({ level: "high", text: `dump −${(-s.net60s).toFixed(1)} SOL/60s` });
-  // signal lab model: >= 25% is ~4x the usual 5% chance of halving within 5 min
+  // signal lab model: >= 25% is 5x the all-token 5% chance of halving within 5 min (at 60+ SOL about 40% halve anyway)
   if (s.dumpRisk !== null && s.dumpRisk >= 0.1) {
     out.push({ level: s.dumpRisk >= 0.25 ? "high" : "warn", text: `dump risk ${Math.round(s.dumpRisk * 100)}% (5 min)` });
   }

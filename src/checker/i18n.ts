@@ -19,9 +19,14 @@ function dur(ms: number, lang: Lang): string {
 }
 
 const TAG_ICON: Record<Tag, string> = { dev: "👨‍💻", bundle: "📦", sniper: "🎯", smart: "🧠" };
-// dump risk (signal lab model, well calibrated): >= 25% means ~4x the usual 5% or worse
-const RISK_HIGH = 0.25, RISK_WARN = 0.1;
+// dump risk (signal lab model, well calibrated): >= 25% is 5x the all-token rate (5%), but near the rate of tokens at 60+ SOL (40%)
+export const RISK_HIGH = 0.25;
+export const HIT_MCAP = 60; // SOL: channel dump-warning hits rate tokens here (channel.ts)
+const RISK_WARN = 0.1;
 const pct0 = (x: number) => `${Math.round(x * 100)}%`;
+// share of moments that halved within 5 min, by market cap (signal lab points, 2026-10-27): small tokens
+// rarely halve (it would take them below launch), at 60+ SOL about 40% do
+export const typicalDump = (mcap: number) => (mcap >= 60 ? 0.4 : mcap >= 45 ? 0.07 : 0.01);
 const riskIcon = (x: number) => (x >= RISK_HIGH ? "🚨" : x >= RISK_WARN ? "⚠️" : "✅");
 const LEVEL = { en: ["✅ calm", "⚠️ selling", "🚨 <b>DUMP</b>"], zh: ["✅ 平稳", "⚠️ 有抛压", "🚨 <b>砸盘</b>"] };
 
@@ -31,14 +36,16 @@ const T = {
       "👋 <b>Pump.fun Token Checker</b>\n\n" +
       "Send me a pump.fun token address (or a pump.fun / GMGN / DexScreener link) and I'll check it:\n" +
       "• launch bundles and snipers\n• the dev: holdings, sells and how many tokens they launched\n• top holders\n" +
-      "• smart wallets (profitable in the last 7 days, $10K+ in SOL) buying or selling\n• volume, price moves and selling pressure right now\n\n" +
-      "Tap 🔔 <b>Watch</b> on a report and I'll message you when a dump starts, a smart wallet sells, or the dev sells.\n\n" +
+      "• smart wallets (profitable in the last 7 days, $10K+ in SOL) buying or selling\n• volume, price moves and selling pressure right now\n" +
+      "• <b>dump risk</b>: the chance it halves in the next 5 minutes, from a model tested on 100K+ past moments\n\n" +
+      "Tap 🔔 <b>Watch</b> on a report and I'll message you when a dump starts, the dump risk turns high, a smart wallet sells, or the dev sells.\n\n" +
+      "👥 Add me to your group: I reply to pump.fun addresses posted there with a short check.\n\n" +
       "Commands: /check &lt;address&gt; · /list · /unwatch &lt;address&gt; · /lang\n\n" +
       "<i>Information only, not financial advice. Most pump.fun tokens go to zero. Trade buttons may be referral links.</i>",
     notFound: "🤷 I can't find this token: no pump.fun trades in the last 24 h and nothing on DexScreener. Is it a pump.fun token address?",
     badAddress: "Send a token address, e.g. /check 7xKX…pump",
     tooFast: "⏳ Too many checks, wait a minute.",
-    watched: (s: string) => `🔔 Watching ${s}. I'll alert you on dumps, smart-wallet sells and dev sells.`,
+    watched: (s: string) => `🔔 Watching ${s}. I'll alert you on dumps, high dump risk, smart-wallet sells and dev sells.`,
     alreadyWatched: (s: string) => `🔔 Already watching ${s}.`,
     unwatched: (s: string) => `🔕 Stopped watching ${s}.`,
     watchFull: (n: number) => `Watchlist full (${n} tokens). Remove one with /unwatch first.`,
@@ -48,6 +55,16 @@ const T = {
     btnWatch: "🔔 Watch",
     btnUnwatch: "🔕 Unwatch",
     btnRefresh: "🔄 Refresh",
+    btnFull: "📋 Full report",
+    // groups
+    groupHello: (bot: string) =>
+      `👋 Thanks for adding me! When someone posts a pump.fun token address here, I reply with a short check: dump risk, launch bundles, dev and top holders. Tap 📋 <b>Full report</b> for the rest.\n\nAdmins: /auto off stops the automatic checks, /check &lt;address&gt; always works. Alerts for watched tokens: open @${bot}.`,
+    autoOn: "✅ Automatic checks are on: I reply to pump.fun addresses posted here.",
+    autoOff: "⏸ Automatic checks are off. /check &lt;address&gt; still works; /auto on turns them back on.",
+    adminOnly: "Only group admins can change this.",
+    cardLaunch: (bundle: string, dev: string, top10: string) => `📦 bundle ${bundle}% · 👨‍💻 dev ${dev}% · top 10 ${top10}%`,
+    cardNoLaunch: "launch not seen: holders unknown",
+    cardRisk: (x: number) => `${riskIcon(x)} dump risk ${pct0(x)} (5 min)`,
     // report
     noSocials: "🔗 No socials",
     sMarket: "📊 <b>Market</b>",
@@ -78,7 +95,7 @@ const T = {
     flow5: (b: number, bs: string, s: number, ss: string) => `Last 5 min: ${b} buys ${bs} SOL / ${s} sells ${ss} SOL`,
     flow1h: (n: number, bb: string, bs: string) => `Last hour: ${n} traders · biggest buy ${bb} / sell ${bs} SOL`,
     pressure: (net: number, level: number) => `Last 60 s: net ${sign(net, 2)} SOL → ${LEVEL.en[level]}`,
-    dumpRisk: (x: number) => `${riskIcon(x)} Dump risk: ${pct0(x)} chance it halves in the next 5 min (usual: 5%)`,
+    dumpRisk: (x: number, mcap: number) => `${riskIcon(x)} Dump risk: ${pct0(x)} chance it halves in the next 5 min (typical at this market cap: ${pct0(typicalDump(mcap))})`,
     notLive: "📡 Migrated and not watched: price is current, but recent flows aren't tracked. I'll follow this pool for 30 min; tap 🔄 Refresh in a minute, or 🔔 Watch.",
     noFlows: "<i>No trades of this token in the last 24 h on my stream.</i>",
     risks: "⚠️ <b>Risks</b>",
@@ -104,6 +121,7 @@ const T = {
       `🧠 <b>Smart wallet selling</b>: a wallet with ${sign(pnl, 0)} SOL profit (${(wr * 100).toFixed(0)}% wins) sold ${(share * 100).toFixed(0)}% of its bag (${sol(s)} SOL)`,
     aDev: (s: number, hold: string) => `👨‍💻 <b>Dev selling</b>: sold ${sol(s)} SOL, now holds ${hold}%`,
     aMigrated: "🎓 <b>Migrated</b> to PumpSwap",
+    aRisk: (x: number, mcap: number) => `🚨 <b>High dump risk</b>: ${pct0(x)} chance it halves within 5 min (typical at this market cap: ${pct0(typicalDump(mcap))})`,
     statsTitle: "📊 <b>Checker stats</b>",
     // channel posts
     chSoldOut: (s: number) => `🚨 <b>DEV SOLD OUT</b>: the dev sold nearly all of their tokens for ${sol(s)} SOL`,
@@ -119,6 +137,10 @@ const T = {
       `🧠 <b>SMART WALLETS SELLING</b>: ${n} smart wallets (profitable, $10K+ in SOL) sold half or more of their bags within 30 min (${sold.map(sol).join(" + ")} SOL)`,
     chRecapCounts: (launches: number, grads: number, rate: string, outs: number, smart: number) =>
       `🚀 Launches: ${launches}\n🎓 Graduated: ${grads} (${rate}%)\n🚨 Dev sell-outs on tokens with volume: ${outs}\n🧠 Tokens dumped by smart wallets: ${smart}`,
+    chHit: (title: string, risk: number, from: number, to: number, secs: number) =>
+      `🎯 <b>DUMP WARNING HIT</b>: ${title}\nOur model rated it ${pct0(risk)} dump risk at ${sol(from)} SOL market cap. ${secs < 90 ? `${secs} s` : `${Math.round(secs / 60)} min`} later it was at ${sol(to)} SOL (${sign((to / from - 1) * 100)}%).`,
+    chHitRate: (warns: number, hits: number, calm: number, calmHits: number) =>
+      `📉 Today, tokens reaching ${HIT_MCAP} SOL: ${warns} rated high dump risk, ${pct0(hits / Math.max(1, warns))} of them halved within 5 min. The other ${calm}: ${pct0(calmHits / Math.max(1, calm))}.`,
     chRunners: "🏆 <b>Highest market caps of the day's launches</b>",
     chRunner: (ath: string, off: string) => `ATH ${ath} SOL, now ${off}% below`,
     chFooter: (bot: string) => `🔍 Check any token before you buy: ${bot}\n<i>Not financial advice.</i>`,
@@ -128,14 +150,16 @@ const T = {
       "👋 <b>Pump.fun 代币检测</b>\n\n" +
       "发送 pump.fun 代币地址（或 pump.fun / GMGN / DexScreener 链接），我来检测：\n" +
       "• 开盘捆绑与狙击钱包\n• 开发者：持仓、卖出、发过多少币\n• 前几大持有人\n" +
-      "• 聪明钱（近 7 天盈利且持有 1 万美元以上 SOL）的买入与卖出\n• 成交量、涨跌和当前抛压\n\n" +
-      "在报告上点 🔔 <b>监控</b>，出现砸盘、聪明钱卖出或开发者卖出时我会通知你。\n\n" +
+      "• 聪明钱（近 7 天盈利且持有 1 万美元以上 SOL）的买入与卖出\n• 成交量、涨跌和当前抛压\n" +
+      "• <b>砸盘风险</b>：未来 5 分钟腰斩的概率，模型经过 10 万多个历史时点检验\n\n" +
+      "在报告上点 🔔 <b>监控</b>，出现砸盘、砸盘风险变高、聪明钱卖出或开发者卖出时我会通知你。\n\n" +
+      "👥 把我拉进你的群：群里有人发 pump.fun 地址时，我会回复一份简短检测。\n\n" +
       "命令：/check &lt;地址&gt; · /list · /unwatch &lt;地址&gt; · /lang\n\n" +
       "<i>仅供参考，不构成投资建议。大多数 pump.fun 代币最终归零。交易按钮可能是推荐链接。</i>",
     notFound: "🤷 找不到该代币：过去 24 小时没有 pump.fun 交易，DexScreener 上也没有。确认是 pump.fun 代币地址吗？",
     badAddress: "请发送代币地址，例如 /check 7xKX…pump",
     tooFast: "⏳ 查询太频繁，请稍等一分钟。",
-    watched: (s: string) => `🔔 已开始监控 ${s}。出现砸盘、聪明钱卖出、开发者卖出时会通知你。`,
+    watched: (s: string) => `🔔 已开始监控 ${s}。出现砸盘、砸盘风险高、聪明钱卖出、开发者卖出时会通知你。`,
     alreadyWatched: (s: string) => `🔔 已在监控 ${s}。`,
     unwatched: (s: string) => `🔕 已停止监控 ${s}。`,
     watchFull: (n: number) => `监控列表已满（${n} 个）。请先用 /unwatch 移除一个。`,
@@ -145,6 +169,15 @@ const T = {
     btnWatch: "🔔 监控",
     btnUnwatch: "🔕 取消监控",
     btnRefresh: "🔄 刷新",
+    btnFull: "📋 完整报告",
+    groupHello: (bot: string) =>
+      `👋 感谢拉我进群！群里有人发 pump.fun 代币地址时，我会回复一份简短检测：砸盘风险、开盘捆绑、开发者和前十持有人。点 📋 <b>完整报告</b> 查看全部。\n\n管理员：/auto off 关闭自动检测，/check &lt;地址&gt; 始终可用。监控提醒请私聊 @${bot}。`,
+    autoOn: "✅ 自动检测已开启：群里发 pump.fun 地址时我会回复。",
+    autoOff: "⏸ 自动检测已关闭。/check &lt;地址&gt; 仍可用；/auto on 重新开启。",
+    adminOnly: "只有群管理员可以修改此设置。",
+    cardLaunch: (bundle: string, dev: string, top10: string) => `📦 捆绑 ${bundle}% · 👨‍💻 开发者 ${dev}% · 前十 ${top10}%`,
+    cardNoLaunch: "未看到开盘：持有人未知",
+    cardRisk: (x: number) => `${riskIcon(x)} 砸盘风险 ${pct0(x)}（5 分钟）`,
     noSocials: "🔗 无社交链接",
     sMarket: "📊 <b>行情</b>",
     sHolders: "👥 <b>持有人</b>",
@@ -174,7 +207,7 @@ const T = {
     flow5: (b: number, bs: string, s: number, ss: string) => `近 5 分钟：买 ${b} 笔 ${bs} SOL / 卖 ${s} 笔 ${ss} SOL`,
     flow1h: (n: number, bb: string, bs: string) => `近 1 小时：${n} 个交易者 · 最大买 ${bb} / 卖 ${bs} SOL`,
     pressure: (net: number, level: number) => `近 60 秒：净 ${sign(net, 2)} SOL → ${LEVEL.zh[level]}`,
-    dumpRisk: (x: number) => `${riskIcon(x)} 砸盘风险：未来 5 分钟腰斩的概率 ${pct0(x)}（通常为 5%）`,
+    dumpRisk: (x: number, mcap: number) => `${riskIcon(x)} 砸盘风险：未来 5 分钟腰斩的概率 ${pct0(x)}（此市值通常为 ${pct0(typicalDump(mcap))}）`,
     notLive: "📡 已迁移且未监控：价格为实时，但近期买卖未跟踪。接下来 30 分钟我会跟踪该池子；稍后点 🔄 刷新，或点 🔔 监控。",
     noFlows: "<i>过去 24 小时我没有看到该代币的交易。</i>",
     risks: "⚠️ <b>风险</b>",
@@ -199,6 +232,7 @@ const T = {
       `🧠 <b>聪明钱卖出</b>：一个盈利 ${sign(pnl, 0)} SOL（胜率 ${(wr * 100).toFixed(0)}%）的钱包卖出了 ${(share * 100).toFixed(0)}% 持仓（${sol(s)} SOL）`,
     aDev: (s: number, hold: string) => `👨‍💻 <b>开发者卖出</b>：卖出 ${sol(s)} SOL，现持有 ${hold}%`,
     aMigrated: "🎓 <b>已迁移</b>到 PumpSwap",
+    aRisk: (x: number, mcap: number) => `🚨 <b>砸盘风险高</b>：5 分钟内腰斩的概率 ${pct0(x)}（此市值通常为 ${pct0(typicalDump(mcap))}）`,
     statsTitle: "📊 <b>机器人统计</b>",
     chSoldOut: (s: number) => `🚨 <b>开发者清仓</b>：开发者卖出了几乎全部代币，得到 ${sol(s)} SOL`,
     chGrads: (n: number, h: number) => `🎓 过去 ${h} 小时 <b>${n} 个代币毕业</b>到 PumpSwap`,
@@ -213,6 +247,10 @@ const T = {
       `🧠 <b>聪明钱卖出</b>：${n} 个聪明钱钱包（盈利，持有 1 万美元以上 SOL）在 30 分钟内卖出了一半以上持仓（${sold.map(sol).join(" + ")} SOL）`,
     chRecapCounts: (launches: number, grads: number, rate: string, outs: number, smart: number) =>
       `🚀 发行：${launches}\n🎓 毕业：${grads}（${rate}%）\n🚨 有成交量的代币中开发者清仓：${outs}\n🧠 被聪明钱卖出的代币：${smart}`,
+    chHit: (title: string, risk: number, from: number, to: number, secs: number) =>
+      `🎯 <b>砸盘预警命中</b>：${title}\n我们的模型在市值 ${sol(from)} SOL 时给出 ${pct0(risk)} 的砸盘风险。${secs < 90 ? `${secs} 秒` : `${Math.round(secs / 60)} 分钟`}后市值为 ${sol(to)} SOL（${sign((to / from - 1) * 100)}%）。`,
+    chHitRate: (warns: number, hits: number, calm: number, calmHits: number) =>
+      `📉 今日市值达到 ${HIT_MCAP} SOL 的代币：${warns} 个被评为高砸盘风险，其中 ${pct0(hits / Math.max(1, warns))} 在 5 分钟内腰斩；其余 ${calm} 个：${pct0(calmHits / Math.max(1, calm))}。`,
     chRunners: "🏆 <b>当日发行代币的最高市值</b>",
     chRunner: (ath: string, off: string) => `最高 ${ath} SOL，现在低 ${off}%`,
     chFooter: (bot: string) => `🔍 买入前先检测：${bot}\n<i>不构成投资建议。</i>`,
@@ -318,7 +356,7 @@ export function report(lang: Lang, d: ReportData): string {
     out.push(L.flow5(s.buys5m, sol(s.buy5m), s.sells5m, sol(s.sell5m)));
     out.push(L.flow1h(s.traders1h, sol(s.bigBuy1h), sol(s.bigSell1h)));
     out.push(L.pressure(s.net60s, level));
-    if (s.dumpRisk !== null) out.push(L.dumpRisk(s.dumpRisk));
+    if (s.dumpRisk !== null) out.push(L.dumpRisk(s.dumpRisk, s.mcap));
     if (level === 2) risks.push(L.rDump);
     if (s.dumpRisk !== null && s.dumpRisk >= RISK_HIGH) risks.push(L.rDumpRisk(pct0(s.dumpRisk)));
     if (s.change1h !== null && s.change1h <= -0.5) risks.push(L.rDown((-s.change1h * 100).toFixed(0)));
@@ -330,6 +368,14 @@ export function report(lang: Lang, d: ReportData): string {
   out.push("", risks.length ? `${L.risks}\n` + risks.map((r) => `• ${r}`).join("\n") : s?.launchSeen ? L.noRisks : L.partialNoRisks);
   if (s) out.push("", L.footer(new Date(s.watchedSince).toISOString().slice(0, 16).replace("T", " ") + " UTC"));
   return out.join("\n");
+}
+
+/** Short check for group chats: price, dump risk and the launch facts in three lines. */
+export function card(lang: Lang, name: string, symbol: string, mint: string, s: Summary): string {
+  const L = T[lang];
+  const head = `🔍 ${tokenTitle(name, symbol, mint)} · ${sol(s.mcap)} SOL · 5m ${pctOf(s.change5m)}${s.migrated ? " · PumpSwap" : ""}`;
+  const launch = s.launchSeen && s.bundle && s.dev ? L.cardLaunch(p1(s.bundle.holdPct), p1(s.dev.holdPct), p1(s.top10)) : L.cardNoLaunch;
+  return [head, ...(s.dumpRisk !== null ? [L.cardRisk(s.dumpRisk)] : []), launch, `<code>${mint}</code>`].join("\n");
 }
 
 export const fmtChange = pctOf;

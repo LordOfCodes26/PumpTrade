@@ -4,14 +4,21 @@
 //   🧠 smart selling   SMART_DUMPS_MIN smart wallets each sold half or more of their bag within
 //                      SMART_WINDOW_MS: post + full report
 //   🎓 graduations     every GRAD_EVERY_H hours, the tokens that migrated, with their holder flags
-//   📊 daily recap     at 00:00 UTC: launches, graduations, dev sell-outs, biggest runners
+//   🎯 warning hits    every token is rated once, at its first trade at HIT_MCAP+ (dump risk, src/signals.ts);
+//                      one rated high (RISK_HIGH+) that then halves within 5 min is a hit: at most one post per
+//                      HIT_EVERY_MS, with the day's halving rate of high-rated vs other tokens
+//   📊 daily recap     at 00:00 UTC: launches, graduations, dev sell-outs, dump-warning hit rate, biggest runners
+// Warning hits, replayed on 2026-10-26: of 658 tokens rated at 60 SOL, the 498 rated high halved within 5 min
+// 46% of the time, the others 17% (all: 39%; 5% is the rate over all tokens, mostly tiny ones). Posts and
+// the recap quote both rates, so the hits are not cherry-picked.
 // About 24 sell-outs and 9 smart-wallet dumps a day pass the thresholds (raw trade log, 2026-10-25). Fast crashes were left
 // out: dozens a day even at 1000 SOL highs, many of them the price step at migration.
 // Counters and posted tokens persist in data/checker/channel.json, so a restart does not repost.
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { log } from "../log";
 import { within } from "./enrich";
-import { t, tokenTitle, fmtPct, type Lang } from "./i18n";
+import { dumpRisk } from "../signals";
+import { t, tokenTitle, fmtPct, HIT_MCAP, RISK_HIGH, type Lang } from "./i18n";
 import { summarize, type Token, type TokenBook, type TradeNews } from "./tokens";
 
 const STATE_FILE = "data/checker/channel.json";
@@ -24,6 +31,10 @@ const SMART_DUMPS_MIN = 2; // distinct smart wallets dumping the same token...
 const SMART_WINDOW_MS = 30 * 60_000; // ...within this window
 const MAX_ALERTS_PER_HOUR = 4; // sell-outs and smart-wallet posts together
 const GRAD_EVERY_H = 2;
+const HIT_WINDOW_MS = 5 * 60_000; // the model's horizon
+const HIT_EVERY_MS = 3600_000;
+const HIT_MIN_LEAD_MS = 30_000; // a crash seconds after the rating is no usable warning: counted, not posted
+const HIT_RATE_MIN = 30; // quote the day's rates once this many tokens were rated high
 const GRAD_MAX_LIST = 20;
 
 export interface ChannelOptions {
@@ -41,15 +52,21 @@ interface State {
   grads: number;
   soldOuts: number;
   smartDumps: number;
+  warns: number; // tokens rated high dump risk today
+  hits: number; // ...that halved within HIT_WINDOW_MS
+  calm: number; // tokens rated below RISK_HIGH
+  calmHits: number;
+  lastHitPost: number;
   posted: Record<string, number>; // `${kind}:${mint}` -> time
   pendingGrads: string[];
   lastGradPost: number;
 }
 
 export class ChannelPoster {
-  private s: State = { day: today(), launches: 0, grads: 0, soldOuts: 0, smartDumps: 0, posted: {}, pendingGrads: [], lastGradPost: Date.now() };
+  private s: State = { day: today(), launches: 0, grads: 0, soldOuts: 0, smartDumps: 0, warns: 0, hits: 0, calm: 0, calmHits: 0, lastHitPost: 0, posted: {}, pendingGrads: [], lastGradPost: Date.now() };
   private checking = new Set<string>();
   private sentAt: number[] = [];
+  private warned = new Map<string, { t: number; mcap: number; risk: number }>(); // mint -> rating in its 5-min window
   private dumps = new Map<string, { t: number; wallet: string; sol: number }[]>(); // mint -> recent smart-wallet dumps
   private dirty = false;
 
@@ -77,6 +94,7 @@ export class ChannelPoster {
   onTrade(n: TradeNews): void {
     const { tok, trade: tr } = n;
     if (!tr.buy && this.book.smart.has(tr.user)) this.onSmartSell(n);
+    this.onRisk(tok, tr.t);
     const l = tok.launch;
     if (tr.buy || !l || (tr.user !== l.creator && tr.user !== l.user) || tok.buySol < SOLD_OUT_MIN_VOLUME) return;
     const key = `out:${tok.mint}`;
@@ -101,6 +119,44 @@ export class ChannelPoster {
     this.dirty = true;
     const sold = list.map((d) => d.sol);
     void this.post(tok.mint, (L) => L.chSmartSelling(sold.length, sold), `${sold.length} smart wallets sold ${tok.mint}`);
+  }
+
+  /** Rate each token once, at its first trade at HIT_MCAP+, and count which ones halve within 5 min. */
+  private onRisk(tok: Token, now: number): void {
+    const w = this.warned.get(tok.mint);
+    if (w) {
+      if (now - w.t > HIT_WINDOW_MS) this.warned.delete(tok.mint);
+      else if (tok.mcap <= w.mcap / 2) {
+        this.warned.delete(tok.mint);
+        this.dirty = true;
+        if (w.risk < RISK_HIGH) return void this.s.calmHits++;
+        this.s.hits++;
+        if (now - w.t >= HIT_MIN_LEAD_MS && now - this.s.lastHitPost >= HIT_EVERY_MS) {
+          this.s.lastHitPost = now;
+          void this.postHit(tok, w, now);
+        }
+      }
+      return;
+    }
+    if (tok.mcap < HIT_MCAP || this.s.posted[`risk:${tok.mint}`]) return;
+    const risk = dumpRisk(tok, this.book.smart, now);
+    if (risk === null) return;
+    this.s.posted[`risk:${tok.mint}`] = now;
+    if (risk >= RISK_HIGH) this.s.warns++;
+    else this.s.calm++;
+    this.dirty = true;
+    this.warned.set(tok.mint, { t: now, mcap: tok.mcap, risk });
+  }
+
+  private async postHit(tok: Token, w: { t: number; mcap: number; risk: number }, now: number): Promise<void> {
+    await this.named([tok]);
+    for (const c of this.o.channels) {
+      const L = t(c.lang);
+      const head = L.chHit(tokenTitle(tok.name, tok.symbol, tok.mint), w.risk, w.mcap, tok.mcap, Math.round((now - w.t) / 1000));
+      const rate = this.s.warns >= HIT_RATE_MIN ? `\n\n${L.chHitRate(this.s.warns, this.s.hits, this.s.calm, this.s.calmHits)}` : "";
+      this.o.send(c.chat, `${head}${rate}${this.footer(c.lang)}`, this.keyboard(c.lang, tok.mint));
+    }
+    log.info(`checker: channel post, dump warning hit on ${tok.mint}`);
   }
 
   /** A warning post with the token's full report, within the hourly limit. */
@@ -138,11 +194,12 @@ export class ChannelPoster {
       this.dirty = true;
     }
     if (today() !== this.s.day) {
-      void this.postRecap(this.s.day, this.s.launches, this.s.grads, this.s.soldOuts, this.s.smartDumps);
-      Object.assign(this.s, { day: today(), launches: 0, grads: 0, soldOuts: 0, smartDumps: 0 });
+      void this.postRecap(this.s.day, this.s.launches, this.s.grads, this.s.soldOuts, this.s.smartDumps, this.s.warns, this.s.hits, this.s.calm, this.s.calmHits);
+      Object.assign(this.s, { day: today(), launches: 0, grads: 0, soldOuts: 0, smartDumps: 0, warns: 0, hits: 0, calm: 0, calmHits: 0 });
       for (const [k, at] of Object.entries(this.s.posted)) if (at < now - 3 * 24 * 3600_000) delete this.s.posted[k];
       this.dirty = true;
     }
+    for (const [m, w] of this.warned) if (now - w.t > HIT_WINDOW_MS) this.warned.delete(m);
     this.save();
   }
 
@@ -177,7 +234,7 @@ export class ChannelPoster {
     log.info(`checker: channel post, ${mints.length} graduations`);
   }
 
-  private async postRecap(day: string, launches: number, grads: number, soldOuts: number, smartDumps: number): Promise<void> {
+  private async postRecap(day: string, launches: number, grads: number, soldOuts: number, smartDumps: number, warns: number, hits: number, calm: number, calmHits: number): Promise<void> {
     const dayStart = Date.parse(`${day}T00:00:00Z`);
     const runners = this.book.all()
       .filter((tok) => tok.launch && tok.launch.t >= dayStart && tok.launch.t < dayStart + 24 * 3600_000)
@@ -193,6 +250,7 @@ export class ChannelPoster {
         L.chRecap(day),
         "",
         L.chRecapCounts(launches, grads, rate, soldOuts, smartDumps),
+        ...(warns >= HIT_RATE_MIN ? [L.chHitRate(warns, hits, calm, calmHits)] : []),
         ...(top.length ? ["", L.chRunners, ...top] : []),
         this.footer(c.lang),
       ].join("\n"));

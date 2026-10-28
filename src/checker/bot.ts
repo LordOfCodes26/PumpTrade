@@ -4,7 +4,8 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { log } from "../log";
 import { tgCall } from "../notify";
 import { within, type Enricher } from "./enrich";
-import { report, t, tokenTitle, fmtChange, fmtPct, type Lang } from "./i18n";
+import { card, report, RISK_HIGH, t, tokenTitle, fmtChange, fmtPct, type Lang } from "./i18n";
+import { dumpRisk } from "../signals";
 import { dumpThreshold, summarize, type TokenBook, type TradeNews } from "./tokens";
 
 const USERS_FILE = "data/checker/users.json";
@@ -15,6 +16,10 @@ const CHANNEL_START_RE = /^c_([1-9A-HJ-NP-Za-km-z]{32,44})$/; // ?start=c_<mint>
 const CHECKS_PER_MIN = 20;
 const ALERT_COOLDOWN_MS = 10 * 60_000;
 const SEND_GAP_MS = 40; // stay well under Telegram's ~30 messages/s
+// group chats: any token address in a message, also inside links; only tokens we saw trade get a card
+const ADDRESS_RE = /(?<![1-9A-HJ-NP-Za-km-z])[1-9A-HJ-NP-Za-km-z]{32,44}(?![1-9A-HJ-NP-Za-km-z])/g;
+const AUTO_REPEAT_MS = 10 * 60_000; // the same token at most once per group in this time
+const AUTO_PER_MIN = 5; // automatic cards per group per minute
 
 interface User {
   lang: Lang;
@@ -28,6 +33,7 @@ interface Group {
   title: string;
   joined: number;
   checks: number;
+  auto?: boolean; // reply to token addresses posted in the group (default on; /auto off)
 }
 
 export interface CheckerOptions {
@@ -43,6 +49,8 @@ export interface CheckerOptions {
   enrich: Enricher;
 }
 
+const langOf = (from: any): Lang => (String(from?.language_code ?? "").startsWith("zh") ? "zh" : "en");
+
 export class CheckerBot {
   private users = new Map<string, User>();
   private groups = new Map<string, Group>(); // group chats the bot was used in
@@ -52,6 +60,10 @@ export class CheckerBot {
   private sendChain: Promise<unknown> = Promise.resolve();
   private recentChecks = new Map<string, number[]>();
   private lastAlert = new Map<string, number>(); // `${mint}:${kind}` -> time
+  private lastRisk = new Map<string, number>(); // watched mint -> dump risk at its previous trade
+  private autoSent = new Map<string, number>(); // `${chat}:${mint}` -> time of the automatic card
+  private autoRecent = new Map<string, number[]>(); // chat -> times of automatic cards
+  private readsGroups = true; // false while BotFather privacy mode hides plain group messages
   private checksToday = 0;
   username = "";
 
@@ -78,6 +90,8 @@ export class CheckerBot {
   async start(): Promise<void> {
     const me = await tgCall(this.o.token, "getMe", {});
     this.username = me.result?.username ?? "";
+    this.readsGroups = me.result?.can_read_all_group_messages ?? true;
+    if (!this.readsGroups) log.warn("checker: privacy mode is on, so groups only reach me with commands: @BotFather → /setprivacy → Disable");
     for (const lang of ["en", "zh"] as const) {
       await tgCall(this.o.token, "setMyCommands", {
         commands: [
@@ -112,6 +126,12 @@ export class CheckerBot {
   /** Called for every trade of a watched token. */
   onTrade(n: TradeNews): void {
     const { tok, trade: tr } = n;
+    const risk = dumpRisk(tok, this.book.smart, tr.t);
+    if (risk !== null) {
+      // alert when the risk crosses into "high", not on every trade while it stays there
+      if (risk >= RISK_HIGH && (this.lastRisk.get(tok.mint) ?? 0) < RISK_HIGH) this.alert(tok.mint, "risk", (L) => L.aRisk(risk, tok.mcap));
+      this.lastRisk.set(tok.mint, risk);
+    }
     if (!tr.buy) {
       let net = 0;
       for (let i = tok.recent.length - 1; i >= 0 && tok.recent[i].t >= tr.t - 60_000; i--) net += tok.recent[i].buy ? tok.recent[i].sol : -tok.recent[i].sol;
@@ -156,12 +176,13 @@ export class CheckerBot {
   private async poll(): Promise<void> {
     for (;;) {
       try {
-        const body = await tgCall(this.o.token, "getUpdates", { offset: this.offset, timeout: 30, allowed_updates: ["message", "callback_query"] });
+        const body = await tgCall(this.o.token, "getUpdates", { offset: this.offset, timeout: 30, allowed_updates: ["message", "callback_query", "my_chat_member"] });
         for (const u of body.result ?? []) {
           this.offset = u.update_id + 1;
           try {
             if (u.message) await this.onMessage(u.message);
             else if (u.callback_query) await this.onCallback(u.callback_query);
+            else if (u.my_chat_member) this.onMembership(u.my_chat_member);
           } catch (e: any) {
             log.warn(`checker: update failed: ${e.message}`);
           }
@@ -178,7 +199,7 @@ export class CheckerBot {
     const id = String(from.id);
     let u = this.users.get(id);
     if (!u) {
-      u = { lang: String(from.language_code ?? "").startsWith("zh") ? "zh" : "en", watch: [], joined: Date.now(), checks: 0, source };
+      u = { lang: langOf(from), watch: [], joined: Date.now(), checks: 0, source };
       this.users.set(id, u);
       this.dirty = true;
     }
@@ -189,7 +210,8 @@ export class CheckerBot {
     if (!m.from || m.from.is_bot) return;
     const chat = String(m.chat.id);
     const isPrivate = m.chat.type === "private";
-    const text: string = (m.text ?? "").trim();
+    const text: string = (m.text ?? m.caption ?? "").trim();
+    if (!isPrivate && !text.startsWith("/")) return this.autoCheck(chat, m.chat.title, text, langOf(m.from));
     const u = this.user(m.from, isPrivate ? undefined : "group");
     const L = t(u.lang);
     let cmd = "", arg = text;
@@ -199,7 +221,7 @@ export class CheckerBot {
       if (at && this.username && at.toLowerCase() !== this.username.toLowerCase()) return; // another bot's command
       cmd = name.toLowerCase();
       arg = rest.join(" ");
-    } else if (!isPrivate) return; // in groups only commands
+    }
     const mint = arg.match(MINT_RE)?.[0];
 
     switch (cmd) {
@@ -223,6 +245,15 @@ export class CheckerBot {
         if (!mint) return this.send(chat, L.badAddress);
         this.setWatch(String(m.from.id), u, mint, false);
         return this.send(chat, L.unwatched(this.label(mint)));
+      case "auto": {
+        if (isPrivate) return this.send(chat, L.welcome, this.langKeyboard());
+        const g = this.noteGroup(chat, m.chat.title, false);
+        if (arg !== "on" && arg !== "off") return this.send(chat, g.auto === false ? L.autoOff : L.autoOn);
+        if (!(await this.isAdmin(chat, m.from.id))) return this.send(chat, L.adminOnly);
+        g.auto = arg === "on";
+        this.dirty = true;
+        return this.send(chat, g.auto ? L.autoOn : L.autoOff);
+      }
       case "stats":
         if (String(m.from.id) !== this.o.ownerId) return;
         return this.send(chat, this.stats());
@@ -287,17 +318,58 @@ export class CheckerBot {
     this.send(chat, html + this.via(isPrivate ? "fwd" : "grp"), this.keyboard(u.lang, mint, isPrivate, this.isWatching(u, mint)));
   }
 
+  /** Group message without a command: a short card for the first token address we know. */
+  private autoCheck(chat: string, title: string | undefined, text: string, lang: Lang): void {
+    if (this.groups.get(chat)?.auto === false) return;
+    const now = Date.now();
+    for (const [mint] of text.matchAll(ADDRESS_RE)) {
+      const tok = this.book.get(mint);
+      if (!tok) continue; // a wallet, a signature, or a token we never saw trade: stay quiet
+      const key = `${chat}:${mint}`;
+      if (now - (this.autoSent.get(key) ?? 0) < AUTO_REPEAT_MS) return;
+      const recent = (this.autoRecent.get(chat) ?? []).filter((x) => x > now - 60_000);
+      if (recent.length >= AUTO_PER_MIN) return;
+      recent.push(now);
+      this.autoRecent.set(chat, recent);
+      this.autoSent.set(key, now);
+      if (this.autoSent.size > 10_000) for (const [k, at] of this.autoSent) if (at < now - AUTO_REPEAT_MS) this.autoSent.delete(k);
+      this.noteGroup(chat, title);
+      this.checksToday++;
+      const s = summarize(tok, this.book.smart, now, !tok.migrated || this.o.live(mint));
+      return this.send(chat, card(lang, tok.name, tok.symbol, mint, s) + this.via("grp"), this.keyboard(lang, mint, false, false, true));
+    }
+  }
+
+  /** The bot was added to or removed from a group. */
+  private onMembership(u: any): void {
+    const chat = u.chat;
+    if (chat.type === "private" || chat.type === "channel") return;
+    const was = u.old_chat_member?.status, now = u.new_chat_member?.status;
+    const inside = (x: string) => x === "member" || x === "administrator";
+    if (inside(now) && !inside(was)) {
+      this.noteGroup(String(chat.id), chat.title, false);
+      log.info(`checker: added to group ${chat.title ?? chat.id}`);
+      this.send(String(chat.id), t(langOf(u.from)).groupHello(this.username));
+    } else if (!inside(now) && inside(was)) log.info(`checker: removed from group ${chat.title ?? chat.id}`);
+  }
+
+  private async isAdmin(chat: string, userId: number): Promise<boolean> {
+    const r = await tgCall(this.o.token, "getChatMember", { chat_id: chat, user_id: userId }).catch(() => null);
+    return ["creator", "administrator"].includes(r?.result?.status);
+  }
+
   /** Footer linking back to the bot, so forwarded reports and group checks bring new users. */
   private via(source: string): string {
     return this.username ? `\n🤖 <a href="https://t.me/${this.username}?start=${source}">@${this.username}</a>` : "";
   }
 
-  private noteGroup(chat: string, title: string | undefined): void {
+  private noteGroup(chat: string, title: string | undefined, isCheck = true): Group {
     const g = this.groups.get(chat) ?? { title: "", joined: Date.now(), checks: 0 };
     g.title = title ?? g.title;
-    g.checks++;
+    if (isCheck) g.checks++;
     this.groups.set(chat, g);
     this.dirty = true;
+    return g;
   }
 
   /** Our trade data plus DexScreener, the chain and metadata (each given at most 6 s). */
@@ -409,16 +481,18 @@ export class CheckerBot {
       `${t("en").statsTitle}`,
       `users ${users.length} (${active} checked something) · watches ${watches} on ${this.watchers.size} tokens`,
       `checks today ${this.checksToday} · tokens in memory ${this.book.size} · smart wallets ${this.book.smart.size}`,
+      ...(this.readsGroups ? [] : ["⚠️ privacy mode is on: groups get no automatic checks (@BotFather → /setprivacy → Disable)"]),
       "", "<b>Where users came from</b>", ...sources,
       ...(groups.length ? ["", `<b>Groups (${this.groups.size})</b>`, ...groups] : []),
       "", "Make a tracking link: /link &lt;source&gt;",
     ].join("\n");
   }
 
-  private keyboard(lang: Lang, mint: string, canWatch: boolean, watching: boolean): object {
+  /** `short`: the message is a group card, so the refresh button opens the full report. */
+  private keyboard(lang: Lang, mint: string, canWatch: boolean, watching: boolean, short = false): object {
     const L = t(lang);
     const rows: object[][] = [];
-    const top: object[] = [{ text: L.btnRefresh, callback_data: `r:${mint}` }];
+    const top: object[] = [{ text: short ? L.btnFull : L.btnRefresh, callback_data: `r:${mint}` }];
     if (canWatch) top.unshift({ text: watching ? L.btnUnwatch : L.btnWatch, callback_data: `${watching ? "u" : "w"}:${mint}` });
     rows.push(top);
     if (this.o.links.length) rows.push(this.o.links.map((l) => ({ text: l.label, url: l.url.replace("{mint}", mint) })));
