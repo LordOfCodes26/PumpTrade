@@ -152,7 +152,17 @@ dialog::backdrop{background:#05070bb3;backdrop-filter:blur(2px)}
 .res{display:inline-block;font-size:10.5px;font-weight:800;letter-spacing:.5px;padding:1px 6px;border-radius:5px;margin-right:8px;vertical-align:1px}.res.win{background:var(--up-bg);color:var(--up)}.res.loss{background:var(--down-bg);color:var(--down)}
 .tsec h3 b{font-weight:700}
 .hist{margin-top:16px}.hist .res{margin-right:6px}
-@media (max-width:640px){.hist .opt,.hist .toklink .faint{display:none}.hist th,.hist td{padding:9px 6px}}
+.cal{margin-bottom:14px}.calhead{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}.calhead b{font-size:15px;min-width:130px;text-align:center}
+.cgrid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px}.cdow{font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.5px;text-align:center;padding-bottom:2px}
+.cday{display:flex;flex-direction:column;align-items:flex-start;gap:1px;min-height:64px;padding:6px 8px;border:1px solid var(--line);border-radius:10px;background:var(--card2);color:var(--ink);font:inherit;text-align:left;cursor:pointer;min-width:0;overflow:hidden}
+.cday.blank{border:0;background:none}.cday.none{cursor:default;opacity:.55}
+.cday.up{background:color-mix(in srgb,var(--up) var(--a),var(--card2))}.cday.dn{background:color-mix(in srgb,var(--down) var(--a),var(--card2))}
+.cday .dnum{font-size:11px;color:var(--mute)}.cday b{font-size:13px;font-variant-numeric:tabular-nums}.cday small{font-size:10.5px;color:var(--mute)}
+.cday.today{border-color:var(--ink)}.cday.sel{outline:2px solid var(--accent,#5b6cff);outline-offset:1px}
+.cday:not(.none):not(.blank):hover{border-color:var(--line2)}
+.histbar{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-size:12.5px;color:var(--mute);margin:4px 0 2px}
+@media (max-width:640px){.cgrid{gap:3px}.cday{min-height:48px;padding:4px 3px;border-radius:7px}.cday b{font-size:10px;letter-spacing:-.3px}.cday small{display:none}.cdow{font-size:9.5px}}
+@media (max-width:640px){.hist .opt,.hist .toklink .faint{display:none}.hist th,.hist td{padding:9px 5px}.hist td:first-child{max-width:130px;overflow:hidden;text-overflow:ellipsis}.hist .res{margin-right:3px}}
 details{margin-top:10px}summary{cursor:pointer;color:var(--accent);font-size:13px;font-weight:600;padding:8px 2px;list-style:none}summary::-webkit-details-marker{display:none}summary::before{content:"▸ "}details[open]>summary::before{content:"▾ "}
 @media (max-width:640px){.trow{grid-template-columns:minmax(0,1fr) auto}.tc{grid-column:1/-1;justify-content:flex-start;margin-top:-4px}}
 .toklink{color:inherit}.toklink:hover b{color:var(--accent);text-decoration:underline}
@@ -181,7 +191,7 @@ details{margin-top:10px}summary{cursor:pointer;color:var(--accent);font-size:13p
     <div class="card side"><div class="head"><h2>Alerts</h2><span class="mute" id="acount" style="font-size:12px"></span></div>
       <div class="feed" id="alerts"><div class="empty" style="padding:20px 0"><b>No alerts yet</b>You get one when a wallet you copy sells, the dev sells, or a token you hold is dumped.</div></div></div>
   </div>
-  <div class="card hist"><div class="head"><h2>History</h2><span id="histinfo" class="mute" style="font-size:12px"></span></div>
+  <div class="card hist"><div class="head"><h2>History</h2><span id="histsum" class="mute" style="font-size:12px"></span><span id="histat" class="faint" style="font-size:12px;margin-left:auto"></span></div>
     <div id="hist"><div class="empty">Loading…</div></div></div>
 </section>
 <section id="t-wallets" class="hidden"><div id="wal"></div></section>
@@ -269,6 +279,8 @@ document.addEventListener("click", (e) => {
   const g = e.target.closest("[data-go]"); if (g) { e.preventDefault(); if ($("#dlg").open) $("#dlg").close(); show(g.dataset.go); return; }
   const k = e.target.closest("[data-check]"); if (k) { $("#dlgt").textContent = "Token check"; $("#dlg").showModal(); check(k.dataset.check, $("#dlgb")); return; }
   const bw = e.target.closest("[data-big]"); if (bw) { $("#dlgt").textContent = "Big wallets in this token"; $("#dlg").showModal(); bigWallets(bw.dataset.big); return; }
+  const dy = e.target.closest("[data-day]"); if (dy) { histDay = dy.dataset.day && dy.dataset.day !== histDay ? dy.dataset.day : null; renderHistory(); return; }
+  const cm = e.target.closest("[data-cal]"); if (cm) { const n = new Date(), m = calMonth || new Date(n.getFullYear(), n.getMonth(), 1); calMonth = new Date(m.getFullYear(), m.getMonth() + +cm.dataset.cal, 1); renderHistory(); return; }
   const sb = e.target.closest("[data-sell]"); if (sb) { openTrade("sell", sb.dataset.sell, +sb.dataset.pct); return; }
   const bb = e.target.closest("[data-buy]"); if (bb) { openTrade("buy", bb.dataset.buy, +bb.parentNode.querySelector(".buyamt").value); return; }
   const ok = e.target.closest("[data-confirm]"); if (ok) { runTrade(ok); return; }
@@ -363,13 +375,58 @@ function histRow(t) {
     '<td class="r ' + cls(p.pnlSol) + '">' + (p.pnlPct != null ? sgn(p.pnlPct, 0) + "%" : "—") + "</td>" +
     '<td class="r mute opt">' + heldFor(t.lastT - t.firstT) + '</td><td class="r mute">' + ago(t.lastT) + '<span class="opt"> ago</span></td></tr>';
 }
-function history(R, at) {
-  if (!R || !R.length) { $("#histinfo").textContent = ""; $("#hist").innerHTML = '<div class="empty"><b>No ended trades yet</b>Tokens you bought and sold out of in the last 7 days show up here.</div>'; return; }
+// History: a calendar of daily P&L (by the day a trade ended, in your time zone) over the list of ended trades
+let hist = { v: -1, R: [], loading: false }, histDay = null, calMonth = null;
+const dayKey = (t) => { const d = new Date(t); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
+const csol = (v) => (v < 0 ? "−" : "+") + Math.abs(v).toFixed(Math.abs(v) < 0.1 ? 3 : 2);
+async function loadHistory(v) {
+  if (hist.loading) return;
+  hist.loading = true;
+  try {
+    const d = await api("/api/history");
+    hist = { v: d.version, R: d.results, loading: false };
+    renderHistory();
+  } finally { hist.loading = false; }
+}
+function sumUp(R) {
   const total = R.reduce((a, t) => a + t.position.pnlSol, 0), spent = R.reduce((a, t) => a + t.position.buySol, 0), wins = R.filter((t) => t.position.pnlSol >= 0).length;
-  $("#histinfo").innerHTML = R.length + " ended · " + wins + " won · " + (R.length - wins) + ' lost · <b class="' + cls(total) + '">' + sgn(total, 3) + " SOL</b>" + (spent > 0 ? ' <span class="' + cls(total) + '">(' + sgn((total / spent) * 100, 0) + "%)</span>" : "") + " · last 7 days" + (at ? " · updated " + ago(at) + " ago" : "");
+  return R.length + " ended · " + wins + " won · " + (R.length - wins) + ' lost · <b class="' + cls(total) + '">' + sgn(total, 3) + " SOL</b>" + (spent > 0 ? ' <span class="' + cls(total) + '">(' + sgn((total / spent) * 100, 0) + "%)</span>" : "");
+}
+function calendar(R) {
+  const by = {};
+  for (const t of R) { const k = dayKey(t.lastT), x = by[k] || (by[k] = { pnl: 0, n: 0 }); x.pnl += t.position.pnlSol; x.n++; }
+  const now = new Date(), m = calMonth || new Date(now.getFullYear(), now.getMonth(), 1);
+  const y = m.getFullYear(), mo = m.getMonth(), days = new Date(y, mo + 1, 0).getDate(), lead = (new Date(y, mo, 1).getDay() + 6) % 7;
+  const keys = Array.from({ length: days }, (_, i) => y + "-" + String(mo + 1).padStart(2, "0") + "-" + String(i + 1).padStart(2, "0"));
+  const inMonth = keys.filter((k) => by[k]), max = Math.max(...inMonth.map((k) => Math.abs(by[k].pnl)), 1e-9);
+  const total = inMonth.reduce((a, k) => a + by[k].pnl, 0), up = inMonth.filter((k) => by[k].pnl >= 0).length;
+  const first = R.length ? new Date(R[R.length - 1].lastT) : now;
+  const canBack = new Date(first.getFullYear(), first.getMonth(), 1) < m, canFwd = new Date(now.getFullYear(), now.getMonth(), 1) > m;
+  const today = dayKey(Date.now());
+  let cells = "";
+  for (let i = 0; i < lead; i++) cells += '<div class="cday blank"></div>';
+  keys.forEach((k, i) => {
+    const x = by[k], a = x ? Math.round(12 + 40 * Math.abs(x.pnl) / max) : 0;
+    cells += '<button class="cday' + (x ? (x.pnl >= 0 ? " up" : " dn") : " none") + (k === today ? " today" : "") + (k === histDay ? " sel" : "") + '"' + (x ? ' data-day="' + k + '" style="--a:' + a + '%"' : " disabled") + ">" +
+      '<span class="dnum">' + (i + 1) + "</span>" + (x ? '<b class="' + cls(x.pnl) + '">' + csol(x.pnl) + '</b><small>' + x.n + " trade" + (x.n === 1 ? "" : "s") + "</small>" : "") + "</button>";
+  });
+  return '<div class="cal"><div class="calhead"><button class="btn sm ghost" data-cal="-1"' + (canBack ? "" : " disabled") + ' title="Previous month">‹</button>' +
+    "<b>" + m.toLocaleString("en-US", { month: "long", year: "numeric" }) + "</b>" +
+    '<button class="btn sm ghost" data-cal="1"' + (canFwd ? "" : " disabled") + ' title="Next month">›</button>' +
+    '<span class="mute" style="font-size:12px;margin-left:auto">' + (inMonth.length ? 'month <b class="' + cls(total) + '">' + sgn(total, 3) + " SOL</b> · " + up + " up / " + (inMonth.length - up) + " down days" : "no ended trades this month") + "</span></div>" +
+    '<div class="cgrid">' + ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => '<div class="cdow">' + d + "</div>").join("") + cells + "</div></div>";
+}
+function renderHistory() {
+  const R = hist.R;
+  if (!R.length) { $("#histsum").textContent = ""; $("#hist").innerHTML = '<div class="empty"><b>No ended trades yet</b>Tokens you bought and then sold out of show up here, with a daily P&amp;L calendar.</div>'; return; }
+  const rows = histDay ? R.filter((t) => dayKey(t.lastT) === histDay) : R;
+  const label = histDay ? new Date(histDay + "T12:00").toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }) + ': ' : "All: ";
+  $("#histsum").innerHTML = label + sumUp(rows);
   const table = (rows) => '<div class="scroll"><table><thead><tr><th>Token</th><th class="r opt">Bought</th><th class="r opt">Sold</th><th class="r">P&amp;L SOL</th><th class="r">%</th><th class="r opt">Held</th><th class="r">Ended</th></tr></thead><tbody>' + rows.map(histRow).join("") + "</tbody></table></div>";
-  $("#hist").innerHTML = table(R.slice(0, 15)) + (R.length > 15 ? fold("hist", "Show " + (R.length - 15) + " more", table(R.slice(15))) : "") +
-    '<div class="faint" style="font-size:12px;margin-top:8px">Amounts are the trade itself, before network and priority fees. Read from the chain every minute and right after each trade.</div>';
+  const list = histDay ? table(rows) : table(rows.slice(0, 15)) + (rows.length > 15 ? fold("hist", "Show " + (rows.length - 15) + " more", table(rows.slice(15))) : "");
+  $("#hist").innerHTML = calendar(R) +
+    '<div class="histbar"><span>' + (histDay ? "Trades that ended on this day" : "Latest ended trades") + "</span>" + (histDay ? '<button class="btn sm ghost" data-day="">Show all days</button>' : '<span class="faint">Click a day to see its trades</span>') + "</div>" + list +
+    '<div class="faint" style="font-size:12px;margin-top:8px">Amounts are what left and came back to your wallet, fees included. A trade counts on the day you sold out. Read from the chain every minute and right after each trade.</div>';
 }
 
 async function positions() {
@@ -408,7 +465,8 @@ async function positions() {
   $("#k-ns").textContent = dust.length ? "+ " + dust.length + " dust" : d.wallets.length + " wallet" + (d.wallets.length === 1 ? "" : "s");
   $("#k-hot").innerHTML = d.wallets.length ? '<span class="' + (hot ? "down" : "up") + '">' + hot + "</span>" : "—";
   $("#posinfo").innerHTML = (oldest ? "balances " + ago(oldest) + " ago" : d.wallets.length ? "loading balances…" : "") + (errs.length ? ' · <span class="down">' + esc(errs.join("; ")) + "</span>" : "");
-  history(d.wallets.length ? d.results : null, d.historyAt);
+  $("#histat").textContent = d.historyAt ? "updated " + ago(d.historyAt) + " ago" : "";
+  if (d.wallets.length && d.historyVersion !== hist.v) loadHistory(d.historyVersion);
   if (!d.wallets.length) { $("#pos").innerHTML = '<div class="empty"><b>No wallets yet</b>Add your copy-trade wallet in <a href="#" data-go="settings">Settings</a>.</div>'; return; }
   if (!d.positions.length) { $("#pos").innerHTML = '<div class="empty"><b>No tokens right now</b>New buys from your copy trade show up here within ~20 s.</div>'; return; }
   $("#pos").innerHTML = (live.length ? "" : '<div class="empty"><b>Nothing worth more than 0.001 SOL</b></div>') + live.map((p) => {

@@ -315,10 +315,14 @@ async function main(): Promise<void> {
         const all = engine.positions(user); // sorted by value; names only for the top ones (one RPC call each)
         const positions = [...(await Promise.all(all.slice(0, 60).map(named))), ...all.slice(60)];
         const wallets = engine.settings[user].wallets.map((w) => ({ wallet: w, at: engine.holdings.get(w)?.at ?? 0, error: engine.holdings.get(w)?.error ?? null, sol: engine.holdings.get(w)?.sol ?? null, empty: engine.holdings.get(w)?.empty ?? null }));
-        const ended = engine.resultsOf(user).slice(0, 1000);
-        const results = [...(await Promise.all(ended.slice(0, 30).map(named))), ...ended.slice(30)];
         const historyAt = Math.min(...engine.settings[user].wallets.map((w) => engine.syncedAt.get(w) ?? 0));
-        return send(res, 200, { positions, wallets, results, historyAt: Number.isFinite(historyAt) ? historyAt : 0, alerts: engine.alertsFor(user, Number(url.searchParams.get("since") ?? 0)), solUsd: engine.solUsd });
+        return send(res, 200, { positions, wallets, historyVersion: engine.ownVersion, historyAt: Number.isFinite(historyAt) ? historyAt : 0, alerts: engine.alertsFor(user, Number(url.searchParams.get("since") ?? 0)), solUsd: engine.solUsd });
+      }
+      case "/api/history": {
+        // every ended trade of the user's wallets, newest first; names looked up for the newest ones only
+        const ended = engine.resultsOf(user).map(({ signals, big, ...t }) => t);
+        const results = [...(await Promise.all(ended.slice(0, 30).map(named))), ...ended.slice(30)];
+        return send(res, 200, { results, version: engine.ownVersion });
       }
       case "/api/password": {
         if (req.method !== "POST" || !String(req.headers["content-type"]).startsWith("application/json")) return send(res, 400, { error: "POST JSON" });

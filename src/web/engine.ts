@@ -2,7 +2,7 @@
 // what they hold, the cost of those wallets' trades, the trades of the wallets they copy, and the
 // sell alerts. Read-only: it never holds a private key and never sends a transaction.
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import { chmodSync, createReadStream, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, createReadStream, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { createGunzip } from "node:zlib";
 import { RawRepeats, summarize, TokenBook, type Summary, type Token, type Trade, type TradeNews } from "../checker/tokens";
@@ -16,7 +16,8 @@ const DIR = "data/web";
 const SETTINGS = `${DIR}/settings.json`;
 const SOL_HISTORY = `${DIR}/sol_history.json`;
 const SOL_KEEP_MS = 7 * 86_400_000;
-const OWN_HISTORY_MS = 7 * 86_400_000; // how far back the users' own wallets are read from the chain
+const OWN_HISTORY_MS = 60 * 86_400_000; // how far back an own wallet is first read from the chain; then kept in CHAIN_DIR
+const CHAIN_DIR = "data/web/chain"; // own wallets' transactions as read from the chain, one file per wallet
 const GMGN_KEYS = `${DIR}/gmgn_keys.json`; // user -> GMGN API key; owner-only file, never sent to the browser
 const GMGN_GAP_MS = 2_000; // wallet_stats weighs 3 of the free plan's 5 per second
 // a smart wallet: profitable (on the smart list: 7-day profit of 2+ SOL) and at least this much in the account (SOL balance)
@@ -237,9 +238,10 @@ export class Engine {
     if (tr.buy) (c.buySol += tr.sol), (c.bought += tr.tokens);
     else (c.sellSol += tr.sol), (c.sold += tr.tokens);
     this.costs.set(key, c);
+    if (this.own.has(wallet)) this.ownVersion++;
     const list = this.walletTrades.get(wallet) ?? [];
     list.push({ ...tr, mint, share });
-    if (list.length > MAX_WALLET_TRADES) list.shift();
+    if (list.length > MAX_WALLET_TRADES && !this.own.has(wallet)) list.shift(); // own wallets: all of it, for History
     this.walletTrades.set(wallet, list);
   }
 
@@ -301,6 +303,9 @@ export class Engine {
   private syncLocks = new Map<string, Promise<void>>();
   private syncWaiting = new Map<string, Promise<void>>();
   private chainRetry = new Map<string, Map<string, number>>(); // wallet -> signature -> time, not read yet
+  /** Goes up whenever an own wallet's trades change: the page reloads History only then. */
+  ownVersion = 0;
+  private ownNames = new Map<string, { symbol: string; name: string }>(); // tokens of own wallets' saved trades
 
   /** One wallet at a time: two reads at once would count the same trades twice. */
   private syncWallet(wallet: string, since: number): Promise<void> {
@@ -316,6 +321,7 @@ export class Engine {
   }
 
   private async syncWalletNow(wallet: string, since: number): Promise<void> {
+    if (this.own.has(wallet) && !this.chainSigs.has(wallet)) this.loadOwn(wallet);
     const seen = this.chainSigs.get(wallet) ?? new Set<string>();
     const first = !this.chainSigs.has(wallet);
     const todo: { sig: string; t: number }[] = [];
@@ -343,6 +349,7 @@ export class Engine {
     }
     todo.sort((a, b) => b.t - a.t);
     const found: [string, Trade, number | null][] = [];
+    const saved: ChainLine[] = []; // own wallets: every transaction read, for the file
     let failed = 0;
     for (const { sig, t } of todo.reverse()) {
       let tx: any = null;
@@ -351,7 +358,7 @@ export class Engine {
         tx = await rpc(this.httpUrl, "getTransaction", [sig, { encoding: "json", maxSupportedTransactionVersion: 1, commitment: "confirmed" }]).catch(() => null);
       }
       const all = tx?.meta ? await this.tradesIn(tx.meta.logMessages ?? []) : null;
-      if (!all) { failed++; retry.set(sig, t); continue; } // read again on the next sync
+      if (!all) { failed++; retry.set(sig, t); saved.push({ sig, t, failed: true }); continue; } // read again on the next sync
       retry.delete(sig);
       seen.add(sig);
       const evs = all.filter(([, ev]) => ev.user === wallet && ev.solQuoted && !ev.mayhem);
@@ -364,6 +371,13 @@ export class Engine {
         const held = pre ? Number(pre.uiTokenAmount.amount) : 0;
         found.push([mint, tr, !tr.buy && held > 0 ? Math.min(1, tr.tokens / held) : null]);
       }
+      const tok = (m: string) => this.book.get(m);
+      saved.push({ sig, t, trades: found.slice(found.length - evs.length).map(([mint, tr, share]) => ({ mint, buy: tr.buy, sol: tr.sol, tokens: tr.tokens, mcap: tr.mcap, share, symbol: tok(mint)?.symbol || this.ownNames.get(mint)?.symbol || "", name: tok(mint)?.name || this.ownNames.get(mint)?.name || "" })) });
+    }
+    if (this.own.has(wallet) && saved.length) {
+      mkdirSync(CHAIN_DIR, { recursive: true });
+      appendFileSync(`${CHAIN_DIR}/${wallet}.jsonl`, saved.map((x) => JSON.stringify(x) + "\n").join(""));
+      for (const x of saved) for (const y of x.trades ?? []) if (y.symbol) this.ownNames.set(y.mint, { symbol: y.symbol, name: y.name });
     }
     this.chainSigs.set(wallet, seen);
     this.chainRetry.set(wallet, retry);
@@ -389,11 +403,49 @@ export class Engine {
           if (c && tr.buy) c.buySol += tr.sol - x.sol;
           else if (c) c.sellSol += tr.sol - x.sol;
           x.sol = tr.sol;
+          this.ownVersion++;
         }
       }
     }
     this.walletTrades.get(wallet)?.sort((a, b) => a.t - b.t);
     if (found.length || first) log.info(`web: chain sync ${wallet.slice(0, 6)}…: ${todo.length} new transactions, ${found.length} trades${failed ? `, ${failed} not read (${[...retry.keys()][0]?.slice(0, 12)}…)` : ""}`);
+  }
+
+  /**
+   * An own wallet's saved transactions: its trades become the record (live trades not in the file are
+   * kept), and the next read from the chain stops where the file ends.
+   */
+  private loadOwn(wallet: string): void {
+    const file = `${CHAIN_DIR}/${wallet}.jsonl`;
+    if (!existsSync(file)) return;
+    const seen = new Set<string>(), failed = new Map<string, number>(), trades: [string, Trade, number | null][] = [];
+    for (const line of readFileSync(file, "utf8").split("\n")) {
+      let x: ChainLine;
+      try {
+        x = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (x.failed) { if (!seen.has(x.sig)) failed.set(x.sig, x.t); continue; }
+      if (seen.has(x.sig)) continue;
+      seen.add(x.sig);
+      failed.delete(x.sig);
+      for (const y of x.trades ?? []) {
+        trades.push([y.mint, { t: x.t, user: wallet, buy: y.buy, sol: y.sol, tokens: y.tokens, mcap: y.mcap }, y.share]);
+        if (y.symbol) this.ownNames.set(y.mint, { symbol: y.symbol, name: y.name });
+      }
+    }
+    const key = (mint: string, tr: Trade) => `${mint}:${tr.buy ? "b" : "s"}:${tr.tokens}`;
+    const have = new Set(trades.map(([m, tr]) => key(m, tr)));
+    const keep = (this.walletTrades.get(wallet) ?? []).filter((x) => !have.has(key(x.mint, x)));
+    this.walletTrades.delete(wallet);
+    for (const k of [...this.costs.keys()]) if (k.startsWith(`${wallet}:`)) this.costs.delete(k);
+    for (const [m, tr, share] of trades.sort((a, b) => a[1].t - b[1].t)) this.record(wallet, m, tr, share);
+    for (const x of keep) this.record(wallet, x.mint, x, x.share);
+    this.walletTrades.get(wallet)?.sort((a, b) => a.t - b.t);
+    this.chainSigs.set(wallet, seen);
+    this.chainRetry.set(wallet, failed);
+    log.info(`web: loaded ${trades.length} trades of ${wallet.slice(0, 6)}… from ${file}`);
   }
 
   /** The pump.fun curve and PumpSwap trades in one transaction's logs, with their token; null when a pool could not be looked up. */
@@ -848,8 +900,8 @@ export class Engine {
       by.set(tr.mint, x);
     }
     return [...by].sort((a, b) => b[1].lastT - a[1].lastT).slice(0, limit).map(([mint, x]) => {
-      const tok = this.book.get(mint);
-      return { mint, symbol: symbolOf(tok, mint), name: tok?.name ?? "", ...x, position: positionOf(w, mint), signals: signalsOf(mint), big: this.bigCount(mint, w, user) };
+      const tok = this.book.get(mint), saved = this.ownNames.get(mint);
+      return { mint, symbol: tok?.symbol || saved?.symbol || symbolOf(tok, mint), name: tok?.name || saved?.name || "", ...x, position: positionOf(w, mint), signals: signalsOf(mint), big: this.bigCount(mint, w, user) };
     });
   }
 
@@ -912,7 +964,7 @@ export class Engine {
       if (!positions.has(k)) positions.set(k, this.positionOf(w, mint));
       return positions.get(k)!;
     };
-    return this.settings[user].wallets.flatMap((w) => this.tokensOf(user, w, positionOf, () => null, 2000))
+    return this.settings[user].wallets.flatMap((w) => this.tokensOf(user, w, positionOf, () => null, Infinity))
       .filter((t) => t.position?.status === "out").sort((a, b) => b.lastT - a.lastT);
   }
 
@@ -1047,6 +1099,14 @@ async function fetchHoldings(httpUrl: string, owner: string): Promise<{ items: M
  * SOL the wallet gained (negative: spent) in a transaction, fees included. Its token accounts count as
  * its own: rent put into a new one is not spent, and rent back from a closed one is not income.
  */
+/** One transaction of an own wallet in CHAIN_DIR: its trades, or that it could not be read yet. */
+interface ChainLine {
+  sig: string;
+  t: number;
+  failed?: true;
+  trades?: { mint: string; buy: boolean; sol: number; tokens: number; mcap: number; share: number | null; symbol: string; name: string }[];
+}
+
 function walletFlow(tx: any, wallet: string): number | null {
   const m = tx.meta;
   const keys: string[] = [...tx.transaction.message.accountKeys, ...(m.loadedAddresses?.writable ?? []), ...(m.loadedAddresses?.readonly ?? [])];
