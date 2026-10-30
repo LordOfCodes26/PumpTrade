@@ -299,10 +299,17 @@ export class Engine {
   syncedAt = new Map<string, number>();
   private ownSyncSoon = new Set<string>();
   private syncLocks = new Map<string, Promise<void>>();
+  private syncWaiting = new Map<string, Promise<void>>();
 
   /** One wallet at a time: two reads at once would count the same trades twice. */
   private syncWallet(wallet: string, since: number): Promise<void> {
-    const p = (this.syncLocks.get(wallet) ?? Promise.resolve()).catch(() => {}).then(() => this.syncWalletNow(wallet, since));
+    const waiting = this.syncWaiting.get(wallet);
+    if (waiting) return waiting; // one read already waits its turn: it will see the same transactions
+    const p = (this.syncLocks.get(wallet) ?? Promise.resolve()).catch(() => {}).then(() => {
+      this.syncWaiting.delete(wallet);
+      return this.syncWalletNow(wallet, since);
+    });
+    this.syncWaiting.set(wallet, p);
     this.syncLocks.set(wallet, p);
     return p;
   }
@@ -313,7 +320,12 @@ export class Engine {
     const todo: { sig: string; t: number }[] = [];
     let before: string | undefined;
     for (let page = 0; page < 5; page++) {
-      const sigs: any[] = (await rpc(this.httpUrl, "getSignaturesForAddress", [wallet, { limit: 1000, before, commitment: "confirmed" }])) ?? [];
+      let sigs: any[] | null = null;
+      for (let i = 0; i < 4 && !sigs; i++) {
+        if (i) await new Promise((r) => setTimeout(r, 1000 * i)); // rate-limited: wait and ask again
+        sigs = await rpc(this.httpUrl, "getSignaturesForAddress", [wallet, { limit: 1000, before, commitment: "confirmed" }]).then((x) => x ?? [], (e) => (i === 3 ? Promise.reject(e) : null));
+      }
+      sigs ??= [];
       let done = sigs.length < 1000;
       for (const x of sigs) {
         if (!x.blockTime || x.blockTime * 1000 < since || seen.has(x.signature)) { done = true; break; }
