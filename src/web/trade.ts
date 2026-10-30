@@ -6,6 +6,7 @@
 // Auto-buy (off by default): when a copied wallet buys, buy the same token once with a fixed amount,
 // up to a daily SOL cap, skipping tokens the check marks as high risk.
 import { getBuyV3TokenAmountFromQuoteAmount, getSellSolAmountFromTokenAmount, OnlinePumpSdk, PUMP_SDK, type FeeConfig, type Global } from "@pump-fun/pump-sdk";
+import { createCloseAccountInstruction, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { ComputeBudgetProgram, Connection, Keypair, PublicKey, SystemProgram, TransactionInstruction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import BN from "bn.js";
 import bs58 from "bs58";
@@ -62,6 +63,7 @@ export class Trader {
   private pump: { global: Global; fees: FeeConfig | null; at: number } | null = null;
   private blockhash: { hash: string; at: number } | null = null;
   onBought: (user: string, wallet: string, mint: string, tokens: number) => void = () => {}; // tokens in base units
+  onTraded: (wallet: string) => void = () => {}; // any confirmed trade
   private mintPrograms = new Map<string, PublicKey>(); // mint -> its token program, which never changes
   private costs = new Map<string, { buySol: number; sellSol: number; bought: number; sold: number }>(); // `${wallet}:${mint}`, from the site's own trades
 
@@ -373,9 +375,62 @@ export class Trader {
       const wallet = this.keypair(user)?.publicKey.toBase58() ?? null;
       if (out.ok && wallet) this.addCost(wallet, out);
       if (out.ok && wallet && side === "buy") this.onBought(user, wallet, mint, (out.tokens ?? 0) * 1e6);
+      if (out.ok && wallet) this.onTraded(wallet);
+      // sold out: close the token account, which gives back its rent (~0.002 SOL); a separate transaction,
+      // so a balance that changed meanwhile cannot make the sell itself fail
+      if (out.ok && side === "sell" && amount >= 100) void this.closeEmpty(user, [mint]).catch((e) => log.warn(`web: closing ${mint} account: ${e.message}`));
       appendFileSync(TRADE_LOG, JSON.stringify({ t: Date.now(), user, wallet, ...out }) + "\n");
       log.info(`web: ${user} ${side} ${mint} via ${out.route ?? "-"}${out.sendMs != null ? ` sent in ${out.sendMs} ms` : ` stopped after ${Date.now() - t0} ms`} ${out.ok ? "ok" : `failed: ${out.error}`} ${out.signature ?? ""}`);
     }
+    return out;
+  }
+
+  /**
+   * Closes the wallet's empty token accounts (only those of `mints` when given): the rent each one holds
+   * (~0.002 SOL) goes back to the wallet. Up to 20 per transaction; waits for each to confirm.
+   */
+  async closeEmpty(user: string, mints?: string[]): Promise<{ closed: number; sol: number; signatures: string[]; error: string | null }> {
+    const kp = this.keypair(user);
+    if (!kp) throw new Error("Add your trading wallet's private key in Settings first");
+    const owner = kp.publicKey.toBase58();
+    const empty: { pubkey: PublicKey; program: PublicKey; lamports: number }[] = [];
+    for (const program of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
+      const r = await this.rpc("getTokenAccountsByOwner", [owner, { programId: program.toBase58() }, { encoding: "jsonParsed", commitment: "confirmed" }]);
+      for (const a of r.value ?? []) {
+        const info = a.account.data.parsed.info;
+        if (info.tokenAmount.amount !== "0" || (mints && !mints.includes(info.mint))) continue;
+        if (info.closeAuthority && info.closeAuthority !== owner) continue;
+        // Token-2022 transfer fees still held in the account block closing it
+        if ((info.extensions ?? []).some((x: any) => x.extension === "transferFeeAmount" && x.state?.withheldAmount > 0)) continue;
+        empty.push({ pubkey: new PublicKey(a.pubkey), program, lamports: a.account.lamports });
+      }
+    }
+    const out = { closed: 0, sol: 0, signatures: [] as string[], error: null as string | null };
+    for (let i = 0; i < empty.length; i += 20) {
+      const part = empty.slice(i, i + 20);
+      const { blockhash } = await this.conn.getLatestBlockhash("confirmed");
+      const msg = new TransactionMessage({
+        payerKey: kp.publicKey, recentBlockhash: blockhash,
+        instructions: part.map((a) => createCloseAccountInstruction(a.pubkey, kp.publicKey, kp.publicKey, [], a.program)),
+      }).compileToV0Message();
+      const tx = new VersionedTransaction(msg);
+      tx.sign([kp]);
+      const raw = Buffer.from(tx.serialize()).toString("base64");
+      const sig: string = await this.rpc("sendTransaction", [raw, { encoding: "base64", maxRetries: 0 }]);
+      out.signatures.push(sig);
+      let ok = false;
+      for (let k = 0; k < 30 && !ok; k++) {
+        await new Promise((r) => setTimeout(r, 2_000));
+        const st = (await this.rpc("getSignatureStatuses", [[sig]]).catch(() => null))?.value?.[0];
+        if (st?.err) { out.error = `Failed on chain: ${JSON.stringify(st.err).slice(0, 120)}`; break; }
+        ok = st?.confirmationStatus === "confirmed" || st?.confirmationStatus === "finalized";
+        if (!ok && k % 2 === 1) await this.rpc("sendTransaction", [raw, { encoding: "base64", skipPreflight: true, maxRetries: 0 }]).catch(() => null);
+      }
+      if (!ok) { out.error ??= "Not confirmed in 60 s: it may still land, check the link"; break; }
+      out.closed += part.length;
+      out.sol += part.reduce((a, x) => a + x.lamports, 0) / 1e9;
+    }
+    log.info(`web: ${user} closed ${out.closed} of ${empty.length} empty token accounts, +${out.sol.toFixed(4)} SOL${out.error ? `, ${out.error}` : ""}`);
     return out;
   }
 

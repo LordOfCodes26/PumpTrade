@@ -175,7 +175,7 @@ details{margin-top:10px}summary{cursor:pointer;color:var(--accent);font-size:13p
     <div class="card kpi"><div class="k">Need attention</div><div class="v num" id="k-hot">—</div><div class="s" id="k-hots">sell signals</div></div>
   </div>
   <div class="layout">
-    <div class="card"><div class="head"><h2>Positions</h2><span id="posinfo" class="mute" style="font-size:12px"></span><button class="btn sell sm hidden" id="sellall" style="margin-left:auto">Sell all</button></div>
+    <div class="card"><div class="head"><h2>Positions</h2><span id="posinfo" class="mute" style="font-size:12px"></span><button class="btn ghost sm hidden" id="closeempty" style="margin-left:auto" title="Each sold-out token leaves an empty account holding ~0.002 SOL of rent; closing it gives the SOL back"></button><button class="btn sell sm hidden" id="sellall">Sell all</button></div>
       <div class="faint" style="font-size:12px;margin-top:-6px" id="posnote"></div>
       <div id="pos"></div></div>
     <div class="card side"><div class="head"><h2>Alerts</h2><span class="mute" id="acount" style="font-size:12px"></span></div>
@@ -363,13 +363,13 @@ function histRow(t) {
     '<td class="r ' + cls(p.pnlSol) + '">' + (p.pnlPct != null ? sgn(p.pnlPct, 0) + "%" : "—") + "</td>" +
     '<td class="r mute opt">' + heldFor(t.lastT - t.firstT) + '</td><td class="r mute">' + ago(t.lastT) + '<span class="opt"> ago</span></td></tr>';
 }
-function history(R) {
+function history(R, at) {
   if (!R || !R.length) { $("#histinfo").textContent = ""; $("#hist").innerHTML = '<div class="empty"><b>No ended trades yet</b>Tokens you bought and sold out of in the last 7 days show up here.</div>'; return; }
   const total = R.reduce((a, t) => a + t.position.pnlSol, 0), spent = R.reduce((a, t) => a + t.position.buySol, 0), wins = R.filter((t) => t.position.pnlSol >= 0).length;
-  $("#histinfo").innerHTML = R.length + " ended · " + wins + " won · " + (R.length - wins) + ' lost · <b class="' + cls(total) + '">' + sgn(total, 3) + " SOL</b>" + (spent > 0 ? ' <span class="' + cls(total) + '">(' + sgn((total / spent) * 100, 0) + "%)</span>" : "") + " · last 7 days";
+  $("#histinfo").innerHTML = R.length + " ended · " + wins + " won · " + (R.length - wins) + ' lost · <b class="' + cls(total) + '">' + sgn(total, 3) + " SOL</b>" + (spent > 0 ? ' <span class="' + cls(total) + '">(' + sgn((total / spent) * 100, 0) + "%)</span>" : "") + " · last 7 days" + (at ? " · updated " + ago(at) + " ago" : "");
   const table = (rows) => '<div class="scroll"><table><thead><tr><th>Token</th><th class="r opt">Bought</th><th class="r opt">Sold</th><th class="r">P&amp;L SOL</th><th class="r">%</th><th class="r opt">Held</th><th class="r">Ended</th></tr></thead><tbody>' + rows.map(histRow).join("") + "</tbody></table></div>";
   $("#hist").innerHTML = table(R.slice(0, 15)) + (R.length > 15 ? fold("hist", "Show " + (R.length - 15) + " more", table(R.slice(15))) : "") +
-    '<div class="faint" style="font-size:12px;margin-top:8px">Amounts are the trade itself, before network and priority fees. Read from the chain every 10 minutes.</div>';
+    '<div class="faint" style="font-size:12px;margin-top:8px">Amounts are the trade itself, before network and priority fees. Read from the chain every minute and right after each trade.</div>';
 }
 
 async function positions() {
@@ -385,6 +385,12 @@ async function positions() {
   const live = d.positions.filter((p) => p.valueSol >= 0.001);
   sellable = live.filter((p) => canTrade(p.wallet));
   $("#sellall").classList.toggle("hidden", !sellable.length || !!sellingAll);
+  // empty token accounts of the trading wallet: rent the user can take back
+  const tw = d.wallets.find((w) => canTrade(w.wallet));
+  emptyAcc = tw && tw.empty && tw.empty.n ? tw.empty : { n: 0, sol: 0 };
+  $("#closeempty").classList.toggle("hidden", !emptyAcc.n || closing);
+  $("#sellall").style.marginLeft = emptyAcc.n && !closing ? "" : "auto";
+  $("#closeempty").textContent = "Close " + emptyAcc.n + " empty account" + (emptyAcc.n === 1 ? "" : "s") + " (+" + sol(emptyAcc.sol, 3) + " SOL)";
   const rank = (p) => (p.signals.some((x) => x.level === "high") ? 2 : p.signals.length ? 1 : 0);
   live.sort((a, b) => rank(b) - rank(a) || b.valueSol - a.valueSol);
   const total = live.reduce((a, p) => a + p.valueSol, 0);
@@ -394,14 +400,15 @@ async function positions() {
   // your wallets' own SOL plus the tokens in them
   const cash = d.wallets.reduce((a, w) => a + (w.sol || 0), 0), cashKnown = d.wallets.some((w) => w.sol != null);
   $("#k-val").textContent = d.wallets.length ? sol(total + cash) + " SOL" : "—";
-  $("#k-usd").textContent = cashKnown ? sol(cash) + " SOL + " + sol(total) + " in tokens" + (solUsd(total + cash) ? " · " + solUsd(total + cash) : "") : solUsd(total) || " ";
+  const rent = d.wallets.reduce((a, w) => a + (w.empty ? w.empty.sol : 0), 0);
+  $("#k-usd").textContent = cashKnown ? sol(cash) + " SOL + " + sol(total) + " in tokens" + (rent >= 0.001 ? " + " + sol(rent, 3) + " in empty accounts" : "") + (solUsd(total + cash) ? " · " + solUsd(total + cash) : "") : solUsd(total) || " ";
   $("#k-pnl").innerHTML = tracked.length ? '<span class="' + cls(pnl) + '">' + sgn(pnl) + " SOL</span>" : "—";
   $("#k-pnls").textContent = tracked.length ? tracked.length + " of " + live.length + " positions tracked" : "for buys the site saw";
   $("#k-n").textContent = d.wallets.length ? live.length : "—";
   $("#k-ns").textContent = dust.length ? "+ " + dust.length + " dust" : d.wallets.length + " wallet" + (d.wallets.length === 1 ? "" : "s");
   $("#k-hot").innerHTML = d.wallets.length ? '<span class="' + (hot ? "down" : "up") + '">' + hot + "</span>" : "—";
   $("#posinfo").innerHTML = (oldest ? "balances " + ago(oldest) + " ago" : d.wallets.length ? "loading balances…" : "") + (errs.length ? ' · <span class="down">' + esc(errs.join("; ")) + "</span>" : "");
-  history(d.wallets.length ? d.results : null);
+  history(d.wallets.length ? d.results : null, d.historyAt);
   if (!d.wallets.length) { $("#pos").innerHTML = '<div class="empty"><b>No wallets yet</b>Add your copy-trade wallet in <a href="#" data-go="settings">Settings</a>.</div>'; return; }
   if (!d.positions.length) { $("#pos").innerHTML = '<div class="empty"><b>No tokens right now</b>New buys from your copy trade show up here within ~20 s.</div>'; return; }
   $("#pos").innerHTML = (live.length ? "" : '<div class="empty"><b>Nothing worth more than 0.001 SOL</b></div>') + live.map((p) => {
@@ -591,6 +598,18 @@ async function bot() {
     '<div class="card"><div class="head"><h2>Open positions</h2><span class="mute" style="font-size:12px">' + d.positions.length + "</span></div>" + (pos ? '<div class="scroll"><table><thead><tr><th>Strategy</th><th>Token</th><th class="r">Cost</th><th class="r">Value</th><th class="r">P&amp;L</th><th class="r">Held</th></tr></thead><tbody>' + pos + "</tbody></table></div>" : '<div class="empty">None.</div>') + "</div>" +
     '<div class="card"><div class="head"><h2>Last closed trades</h2></div><div class="scroll"><table><thead><tr><th>When</th><th>Strategy</th><th>Token</th><th class="r">P&amp;L SOL</th><th class="r">%</th><th>Exit</th></tr></thead><tbody>' + tr + "</tbody></table></div></div>";
 }
+
+// close the trading wallet's empty token accounts: their rent comes back as SOL
+let emptyAcc = { n: 0, sol: 0 }, closing = false;
+$("#closeempty").onclick = async () => {
+  if (!emptyAcc.n || closing) return;
+  if (!confirm("Close " + emptyAcc.n + " empty token account" + (emptyAcc.n === 1 ? "" : "s") + " and get ~" + sol(emptyAcc.sol, 3) + " SOL back? Tokens you hold are not touched.")) return;
+  closing = true; $("#closeempty").classList.add("hidden");
+  const x = await api("/api/close-empty", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }).catch((e) => ({ error: e.message }));
+  closing = false;
+  alert(x.closed ? "Closed " + x.closed + " account" + (x.closed === 1 ? "" : "s") + ": +" + sol(x.sol, 4) + " SOL" + (x.error ? ". Then: " + x.error : "") : x.error || "Nothing to close");
+  setTimeout(tick, 3000);
+};
 
 // sell every position of the trading wallet, one after another (the server does one trade at a time)
 let sellable = [], sellingAll = false;

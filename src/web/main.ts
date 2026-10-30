@@ -83,6 +83,7 @@ async function main(): Promise<void> {
   );
   engine.siteCost = (wallet, mint) => trader.cost(wallet, mint);
   trader.onBought = (user, wallet, mint, tokens) => engine.markHeld(user, wallet, mint, tokens);
+  trader.onTraded = (wallet) => engine.ownTraded(wallet);
   // automatic sells: a copied wallet sold a token the user holds, so sell the same part of the user's bag
   engine.onCopiedSell = (user, mint, tr, share) => {
     if (!trader.followsSells(user)) return;
@@ -147,6 +148,7 @@ async function main(): Promise<void> {
   const syncCopied = () => void engine.syncCopied().catch((e) => log.warn(`web: chain sync: ${e.message}`));
   syncCopied();
   setInterval(syncCopied, 10 * 60_000).unref();
+  setInterval(() => void engine.syncOwn(), 60_000).unref(); // own wallets: few transactions, so cheap
 
   streamEvents(wsUrl, (sig, ev) => {
     if (ev.kind === "trade" && !claim(sig, "full")) return;
@@ -165,7 +167,7 @@ async function main(): Promise<void> {
     refreshing = false;
   };
   void refresh();
-  setInterval(() => void refresh(), Number(env("WEB_HOLDINGS_SEC", "20")) * 1000).unref();
+  setInterval(() => void refresh(), Number(env("WEB_HOLDINGS_SEC", "5")) * 1000).unref();
   setInterval(() => engine.checkFlows(), 5_000).unref();
   const sampleSol = () => void engine.sampleSol().catch((e) => log.warn(`web: SOL balances: ${e.message}`));
   sampleSol();
@@ -312,10 +314,11 @@ async function main(): Promise<void> {
       case "/api/positions": {
         const all = engine.positions(user); // sorted by value; names only for the top ones (one RPC call each)
         const positions = [...(await Promise.all(all.slice(0, 60).map(named))), ...all.slice(60)];
-        const wallets = engine.settings[user].wallets.map((w) => ({ wallet: w, at: engine.holdings.get(w)?.at ?? 0, error: engine.holdings.get(w)?.error ?? null, sol: engine.holdings.get(w)?.sol ?? null }));
+        const wallets = engine.settings[user].wallets.map((w) => ({ wallet: w, at: engine.holdings.get(w)?.at ?? 0, error: engine.holdings.get(w)?.error ?? null, sol: engine.holdings.get(w)?.sol ?? null, empty: engine.holdings.get(w)?.empty ?? null }));
         const ended = engine.resultsOf(user).slice(0, 100);
         const results = [...(await Promise.all(ended.slice(0, 30).map(named))), ...ended.slice(30)];
-        return send(res, 200, { positions, wallets, results, alerts: engine.alertsFor(user, Number(url.searchParams.get("since") ?? 0)), solUsd: engine.solUsd });
+        const historyAt = Math.min(...engine.settings[user].wallets.map((w) => engine.syncedAt.get(w) ?? 0));
+        return send(res, 200, { positions, wallets, results, historyAt: Number.isFinite(historyAt) ? historyAt : 0, alerts: engine.alertsFor(user, Number(url.searchParams.get("since") ?? 0)), solUsd: engine.solUsd });
       }
       case "/api/password": {
         if (req.method !== "POST" || !String(req.headers["content-type"]).startsWith("application/json")) return send(res, 400, { error: "POST JSON" });
@@ -339,6 +342,19 @@ async function main(): Promise<void> {
         try {
           const { jup, ...q } = await trader.quote(user, side, mint, Number(j.amount));
           return send(res, 200, q);
+        } catch (e: any) {
+          return send(res, 400, { error: e.message });
+        }
+      }
+      case "/api/close-empty": {
+        if (req.method !== "POST" || !String(req.headers["content-type"]).startsWith("application/json")) return send(res, 400, { error: "POST JSON" });
+        const origin = req.headers.origin;
+        if (origin && new URL(origin).host !== req.headers.host) return send(res, 403, { error: "wrong origin" });
+        try {
+          const r = await trader.closeEmpty(user);
+          const w = trader.info(user).wallet;
+          if (w) void engine.refreshHoldings([w]).catch(() => null);
+          return send(res, 200, r);
         } catch (e: any) {
           return send(res, 400, { error: e.message });
         }

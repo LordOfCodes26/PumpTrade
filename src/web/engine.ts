@@ -136,7 +136,7 @@ export class Engine {
   private walletTrades = new Map<string, WalletTrade[]>(); // wallet -> newest last
   private chainSigs = new Map<string, Set<string>>(); // copied wallet -> signatures already read from the chain
   private poolMints = new Map<string, string | null>(); // PumpSwap pool -> its token (null: not a SOL pool)
-  holdings = new Map<string, { at: number; items: Map<string, number>; error: string | null; sol?: number }>();
+  holdings = new Map<string, { at: number; items: Map<string, number>; error: string | null; sol?: number; empty?: { n: number; sol: number } }>();
   private heldBy = new Map<string, Set<string>>(); // mint -> users holding it
   private alerts = new Map<string, Alert[]>(); // user -> newest last
   private nextAlert = 1;
@@ -207,6 +207,7 @@ export class Engine {
     const own = this.own.has(tr.user);
     const copied = this.copied.has(tr.user);
     if (own || copied) this.record(tr.user, mint, tr, !tr.buy && heldBefore > 0 ? Math.min(1, tr.tokens / heldBefore) : null);
+    if (own) this.ownTraded(tr.user);
     if (!this.live) return;
     // a fresh buy only: the stream can repeat older trades after a reconnect
     if (copied && tr.buy && Date.now() - tr.t < 30_000) {
@@ -272,13 +273,47 @@ export class Engine {
     }
   }
 
-  private async syncWallet(wallet: string, since: number): Promise<void> {
+  /** The users' own wallets read from the chain again (every minute, and soon after each of their trades). */
+  async syncOwn(wallets = [...this.own]): Promise<void> {
+    for (const w of wallets) {
+      try {
+        await this.syncWallet(w, Date.now() - OWN_HISTORY_MS);
+      } catch (e: any) {
+        log.warn(`web: chain sync of ${w}: ${e.message}`);
+      }
+    }
+  }
+
+  /** An own wallet traded: read it back a few seconds later, and again once the transaction is surely visible. */
+  ownTraded(wallet: string): void {
+    if (this.ownSyncSoon.has(wallet)) return;
+    this.ownSyncSoon.add(wallet);
+    setTimeout(() => {
+      this.ownSyncSoon.delete(wallet);
+      void this.syncOwn([wallet]);
+    }, 3_000).unref();
+    setTimeout(() => void this.syncOwn([wallet]), 20_000).unref();
+  }
+
+  /** When each wallet was last read from the chain. */
+  syncedAt = new Map<string, number>();
+  private ownSyncSoon = new Set<string>();
+  private syncLocks = new Map<string, Promise<void>>();
+
+  /** One wallet at a time: two reads at once would count the same trades twice. */
+  private syncWallet(wallet: string, since: number): Promise<void> {
+    const p = (this.syncLocks.get(wallet) ?? Promise.resolve()).catch(() => {}).then(() => this.syncWalletNow(wallet, since));
+    this.syncLocks.set(wallet, p);
+    return p;
+  }
+
+  private async syncWalletNow(wallet: string, since: number): Promise<void> {
     const seen = this.chainSigs.get(wallet) ?? new Set<string>();
     const first = !this.chainSigs.has(wallet);
     const todo: { sig: string; t: number }[] = [];
     let before: string | undefined;
     for (let page = 0; page < 5; page++) {
-      const sigs: any[] = (await rpc(this.httpUrl, "getSignaturesForAddress", [wallet, { limit: 1000, before }])) ?? [];
+      const sigs: any[] = (await rpc(this.httpUrl, "getSignaturesForAddress", [wallet, { limit: 1000, before, commitment: "confirmed" }])) ?? [];
       let done = sigs.length < 1000;
       for (const x of sigs) {
         if (!x.blockTime || x.blockTime * 1000 < since || seen.has(x.signature)) { done = true; break; }
@@ -297,15 +332,19 @@ export class Engine {
       }
       if (!tx?.meta) { failed++; continue; } // read again on the next sync
       seen.add(sig);
-      for (const [mint, ev] of await this.tradesIn(tx.meta.logMessages ?? [])) {
-        if (ev.user !== wallet || !ev.solQuoted || ev.mayhem) continue;
-        const tr: Trade = { t, user: wallet, buy: ev.isBuy, sol: toSol(ev.solAmount), tokens: Number(ev.tokenAmount), mcap: mcapSol(ev.virtualSolReserves, ev.virtualTokenReserves) };
+      const evs = (await this.tradesIn(tx.meta.logMessages ?? [])).filter(([, ev]) => ev.user === wallet && ev.solQuoted && !ev.mayhem);
+      // own wallets: what the trade really cost or brought, fees included (one trade per transaction only)
+      const flow = this.own.has(wallet) && evs.length === 1 ? walletFlow(tx, wallet) : null;
+      for (const [mint, ev] of evs) {
+        const sol = flow === null ? toSol(ev.solAmount) : Math.max(0, ev.isBuy ? -flow : flow);
+        const tr: Trade = { t, user: wallet, buy: ev.isBuy, sol, tokens: Number(ev.tokenAmount), mcap: mcapSol(ev.virtualSolReserves, ev.virtualTokenReserves) };
         const pre = (tx.meta.preTokenBalances ?? []).find((b: any) => b.owner === wallet && b.mint === mint);
         const held = pre ? Number(pre.uiTokenAmount.amount) : 0;
         found.push([mint, tr, !tr.buy && held > 0 ? Math.min(1, tr.tokens / held) : null]);
       }
     }
     this.chainSigs.set(wallet, seen);
+    if (!failed) this.syncedAt.set(wallet, Date.now());
     const key = (mint: string, tr: Trade) => `${mint}:${tr.buy ? "b" : "s"}:${tr.tokens}`;
     const live = this.walletTrades.get(wallet) ?? [];
     if (first) {
@@ -317,8 +356,18 @@ export class Engine {
       for (const [m, tr, share] of found) this.record(wallet, m, tr, share);
       for (const x of keep) this.record(wallet, x.mint, x, x.share);
     } else {
-      const have = new Set(live.map((x) => key(x.mint, x)));
-      for (const [m, tr, share] of found) if (!have.has(key(m, tr))) this.record(wallet, m, tr, share);
+      const have = new Map(live.map((x) => [key(x.mint, x), x]));
+      for (const [m, tr, share] of found) {
+        const x = have.get(key(m, tr));
+        if (!x) this.record(wallet, m, tr, share);
+        else if (this.own.has(wallet) && x.sol !== tr.sol) {
+          // seen live without the fees: take the chain's amount
+          const c = this.costs.get(`${wallet}:${m}`);
+          if (c && tr.buy) c.buySol += tr.sol - x.sol;
+          else if (c) c.sellSol += tr.sol - x.sol;
+          x.sol = tr.sol;
+        }
+      }
     }
     this.walletTrades.get(wallet)?.sort((a, b) => a.t - b.t);
     if (found.length || first) log.info(`web: chain sync ${wallet.slice(0, 6)}…: ${todo.length} new transactions, ${found.length} trades${failed ? `, ${failed} not read` : ""}`);
@@ -422,9 +471,11 @@ export class Engine {
   /** Token balances of `wallets` (all users' wallets when omitted), read from the chain. */
   async refreshHoldings(wallets = [...this.own]): Promise<void> {
     for (const w of wallets) {
-      const items = await fetchHoldings(this.httpUrl, w);
+      const got = await fetchHoldings(this.httpUrl, w);
       const prev = this.holdings.get(w);
-      if (items) this.holdings.set(w, { at: Date.now(), items, error: null });
+      // a token came or went: a trade, maybe one the stream missed
+      if (got && prev && this.live && (got.items.size !== prev.items.size || [...got.items.keys()].some((m) => !prev.items.has(m)))) this.ownTraded(w);
+      if (got) this.holdings.set(w, { at: Date.now(), items: got.items, empty: got.empty, error: null });
       else this.holdings.set(w, { at: prev?.at ?? 0, items: prev?.items ?? new Map(), error: "RPC error, showing the last known balances" });
       await new Promise((r) => setTimeout(r, 1_000)); // stay under the public RPC's rate limit
     }
@@ -930,8 +981,10 @@ async function fetchSols(httpUrl: string, owners: string[]): Promise<Map<string,
   return out;
 }
 
-async function fetchHoldings(httpUrl: string, owner: string): Promise<Map<string, number> | null> {
+/** Token balances of a wallet, and its empty token accounts (their rent comes back when closed). */
+async function fetchHoldings(httpUrl: string, owner: string): Promise<{ items: Map<string, number>; empty: { n: number; sol: number } } | null> {
   const items = new Map<string, number>();
+  const empty = { n: 0, sol: 0 };
   for (const programId of TOKEN_PROGRAMS) {
     let body: any = null;
     for (let attempt = 0; attempt < 3 && !body?.result; attempt++) {
@@ -956,9 +1009,25 @@ async function fetchHoldings(httpUrl: string, owner: string): Promise<Map<string
       const info = a.account.data.parsed.info;
       const amount = Number(info.tokenAmount.amount);
       if (amount > 0 && info.tokenAmount.decimals === 6 && !SKIP_MINTS.has(info.mint)) items.set(info.mint, (items.get(info.mint) ?? 0) + amount);
+      if (amount === 0) (empty.n++), (empty.sol += a.account.lamports / 1e9);
     }
   }
-  return items;
+  return { items, empty };
+}
+
+/**
+ * SOL the wallet gained (negative: spent) in a transaction, fees included. Its token accounts count as
+ * its own: rent put into a new one is not spent, and rent back from a closed one is not income.
+ */
+function walletFlow(tx: any, wallet: string): number | null {
+  const m = tx.meta;
+  const keys: string[] = [...tx.transaction.message.accountKeys, ...(m.loadedAddresses?.writable ?? []), ...(m.loadedAddresses?.readonly ?? [])];
+  const i = keys.indexOf(wallet);
+  if (i < 0) return null;
+  let lamports = m.postBalances[i] - m.preBalances[i];
+  const owned = new Set([...(m.preTokenBalances ?? []), ...(m.postTokenBalances ?? [])].filter((b: any) => b.owner === wallet).map((b: any) => b.accountIndex as number));
+  for (const j of owned) lamports += m.postBalances[j] - m.preBalances[j];
+  return lamports / 1e9;
 }
 
 const esc = (s: string) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]!);
