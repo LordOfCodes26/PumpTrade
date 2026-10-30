@@ -32,7 +32,7 @@ const SKIP_MINTS = new Set([
   "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", // USDC
   "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", // USDT
 ]);
-const MAX_WALLET_TRADES = 1000; // a busy copied wallet makes ~200 trades a day
+const MAX_WALLET_TRADES = 3000; // a busy copied wallet makes ~200 trades a day
 const WSOL = "So11111111111111111111111111111111111111112";
 const MAX_ALERTS = 200;
 
@@ -300,6 +300,7 @@ export class Engine {
   private ownSyncSoon = new Set<string>();
   private syncLocks = new Map<string, Promise<void>>();
   private syncWaiting = new Map<string, Promise<void>>();
+  private chainRetry = new Map<string, Map<string, number>>(); // wallet -> signature -> time, not read yet
 
   /** One wallet at a time: two reads at once would count the same trades twice. */
   private syncWallet(wallet: string, since: number): Promise<void> {
@@ -334,17 +335,26 @@ export class Engine {
       if (done) break;
       before = sigs[sigs.length - 1].signature;
     }
+    // transactions a sync could not read: the list above stops at the newest one already read, so it would skip them
+    const retry = this.chainRetry.get(wallet) ?? new Map<string, number>();
+    for (const [sig, t] of retry) {
+      if (t < since) retry.delete(sig);
+      else if (!todo.some((x) => x.sig === sig)) todo.unshift({ sig, t });
+    }
+    todo.sort((a, b) => b.t - a.t);
     const found: [string, Trade, number | null][] = [];
     let failed = 0;
     for (const { sig, t } of todo.reverse()) {
       let tx: any = null;
       for (let i = 0; i < 4 && !tx?.meta; i++) {
         await new Promise((r) => setTimeout(r, i ? 1000 * i : 100)); // stay under the RPC's rate limit; wait longer after a refusal
-        tx = await rpc(this.httpUrl, "getTransaction", [sig, { encoding: "json", maxSupportedTransactionVersion: 0, commitment: "confirmed" }]).catch(() => null);
+        tx = await rpc(this.httpUrl, "getTransaction", [sig, { encoding: "json", maxSupportedTransactionVersion: 1, commitment: "confirmed" }]).catch(() => null);
       }
-      if (!tx?.meta) { failed++; continue; } // read again on the next sync
+      const all = tx?.meta ? await this.tradesIn(tx.meta.logMessages ?? []) : null;
+      if (!all) { failed++; retry.set(sig, t); continue; } // read again on the next sync
+      retry.delete(sig);
       seen.add(sig);
-      const evs = (await this.tradesIn(tx.meta.logMessages ?? [])).filter(([, ev]) => ev.user === wallet && ev.solQuoted && !ev.mayhem);
+      const evs = all.filter(([, ev]) => ev.user === wallet && ev.solQuoted && !ev.mayhem);
       // own wallets: what the trade really cost or brought, fees included (one trade per transaction only)
       const flow = this.own.has(wallet) && evs.length === 1 ? walletFlow(tx, wallet) : null;
       for (const [mint, ev] of evs) {
@@ -356,6 +366,7 @@ export class Engine {
       }
     }
     this.chainSigs.set(wallet, seen);
+    this.chainRetry.set(wallet, retry);
     if (!failed) this.syncedAt.set(wallet, Date.now());
     const key = (mint: string, tr: Trade) => `${mint}:${tr.buy ? "b" : "s"}:${tr.tokens}`;
     const live = this.walletTrades.get(wallet) ?? [];
@@ -382,18 +393,23 @@ export class Engine {
       }
     }
     this.walletTrades.get(wallet)?.sort((a, b) => a.t - b.t);
-    if (found.length || first) log.info(`web: chain sync ${wallet.slice(0, 6)}…: ${todo.length} new transactions, ${found.length} trades${failed ? `, ${failed} not read` : ""}`);
+    if (found.length || first) log.info(`web: chain sync ${wallet.slice(0, 6)}…: ${todo.length} new transactions, ${found.length} trades${failed ? `, ${failed} not read (${[...retry.keys()][0]?.slice(0, 12)}…)` : ""}`);
   }
 
-  /** The pump.fun curve and PumpSwap trades in one transaction's logs, with their token. */
-  private async tradesIn(logs: string[]): Promise<[string, TradeEvent][]> {
+  /** The pump.fun curve and PumpSwap trades in one transaction's logs, with their token; null when a pool could not be looked up. */
+  private async tradesIn(logs: string[]): Promise<[string, TradeEvent][] | null> {
     const out: [string, TradeEvent][] = [];
     for (const ev of eventsFromLogs(logs)) if (ev.kind === "trade") out.push([ev.data.mint, ev.data]);
     for (const e of ammEventsFromLogs(logs)) {
       if (!("isBuy" in e)) continue;
       if (!this.poolMints.has(e.pool)) {
-        const p = await fetchPoolMints(this.httpUrl, e.pool);
-        this.poolMints.set(e.pool, p && p.quoteMint === WSOL ? p.baseMint : null);
+        let p = null;
+        for (let i = 0; i < 3 && !p; i++) {
+          if (i) await new Promise((r) => setTimeout(r, 1000 * i));
+          p = await fetchPoolMints(this.httpUrl, e.pool); // null also when rate-limited: never remember that
+        }
+        if (!p) return null;
+        this.poolMints.set(e.pool, p.quoteMint === WSOL ? p.baseMint : null);
       }
       const mint = this.poolMints.get(e.pool);
       if (mint) out.push([mint, toTradeEvent(e, mint, WSOL)]);
@@ -896,7 +912,7 @@ export class Engine {
       if (!positions.has(k)) positions.set(k, this.positionOf(w, mint));
       return positions.get(k)!;
     };
-    return this.settings[user].wallets.flatMap((w) => this.tokensOf(user, w, positionOf, () => null, 300))
+    return this.settings[user].wallets.flatMap((w) => this.tokensOf(user, w, positionOf, () => null, 2000))
       .filter((t) => t.position?.status === "out").sort((a, b) => b.lastT - a.lastT);
   }
 
