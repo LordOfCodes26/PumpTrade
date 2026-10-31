@@ -688,6 +688,8 @@ export class Engine {
       if (e instanceof GmgnError && e.code.startsWith("RATE_LIMIT")) until = Math.max(e.resetAt ?? 0, Date.now() + 5 * 60_000);
       else if (e instanceof GmgnError) until = Date.now() + 10 * 60_000;
       log.warn(`web: GMGN for ${user}: ${e.message}`);
+      // GMGN slow or unreachable for a moment: try again in a minute instead of at the next 10-minute refresh
+      if (!(e instanceof GmgnError)) setTimeout(() => void this.refreshGmgn(user), 60_000).unref();
     }
     for (const w of wallets.keys()) if (!this.settings[user]?.copied.includes(w)) wallets.delete(w);
     this.gmgn.set(user, { at: error ? prev?.at ?? 0 : Date.now(), error, until, wallets });
