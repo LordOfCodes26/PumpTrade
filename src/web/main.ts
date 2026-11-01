@@ -7,19 +7,19 @@
 // behind a reverse proxy (Caddy / nginx for HTTPS).
 import "dotenv/config";
 import { generateKeyPairSync } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import { gmgnApi, GmgnError } from "../gmgn";
 import { MentionStream, streamEvents } from "../listener";
 import { log } from "../log";
-import { fetchTokenMetadata } from "../metadata";
+import { fetchTokenMetadata, type TokenMetadata } from "../metadata";
 import { tgCall } from "../notify";
 import { ammEventsFromLogs, fetchPoolMints, isPoolCreated, poolForMint, toTradeEvent } from "../pump/amm";
 import { mcapSol, toSol } from "../pump/curve";
 import { eventsFromLogs, type TradeEvent } from "../pump/events";
 import { Auth } from "./auth";
-import { Engine, isAddress, type Settings } from "./engine";
+import { Engine, isAddress, type Settings, type TokenFilters } from "./engine";
 import { ICON_SVG } from "./icon";
 import { APP, LOGIN } from "./page";
 import { SENDER_TIPS, Trader, type TradeResult } from "./trade";
@@ -182,7 +182,7 @@ async function main(): Promise<void> {
 
   // token names for tokens whose launch we did not see: one lookup at a time (the public RPC
   // rate-limits bursts), failures retried after 10 minutes
-  type Meta = { name: string; symbol: string } | null;
+  type Meta = TokenMetadata | null;
   const names = new Map<string, { at: number; ok: boolean; p: Promise<Meta> }>();
   let queue: Promise<unknown> = Promise.resolve();
   const nameOf = (mint: string): Promise<Meta> => {
@@ -216,6 +216,67 @@ async function main(): Promise<void> {
     }
     return botCache.body;
   };
+
+  const NOTES = join("data/web", "notes.jsonl");
+  const PRESETS = join("data/web", "presets.json");
+
+  /** Token-list filters from the page's form fields (strings; market caps in USD). */
+  const filtersFrom = (f: Record<string, string>): TokenFilters => {
+    const n = (k: string, d: number) => { const v = Number(f[k]); return f[k] === undefined || f[k] === "" || !Number.isFinite(v) ? d : v; };
+    const px = engine.solUsd || 0;
+    const toSolMcap = (usdV: number) => (px ? usdV / px : usdV);
+    return {
+      minMcap: toSolMcap(n("minMcap", 0)), maxMcap: toSolMcap(n("maxMcap", Infinity)), minAge: n("minAge", 0), maxAge: n("maxAge", Infinity),
+      activeMin: n("active", 10), minVol5m: n("minVol", 0), minChange5m: n("minChange", -100) / 100, minHolders: n("minHolders", 0),
+      maxRisk: n("maxRisk", 100) / 100, maxBundle: n("maxBundle", 100), hideDevSold: f.devSold === "hide", maxTop10: n("maxTop10", 100), copiedOnly: f.copied === "only", maxOffHigh: n("maxOffHigh", 100) / 100,
+      venue: f.venue ?? "", text: (f.q ?? "").trim(), sort: f.sort ?? "vol", limit: Math.min(n("limit", 100), 300),
+    };
+  };
+
+  // saved presets: an alert when a token newly matches one with alert on
+  const presets: Record<string, { id: string; name: string; alert: boolean; filters: Record<string, string> }[]> = existsSync(PRESETS) ? JSON.parse(readFileSync(PRESETS, "utf8")) : {};
+  const presetSeen = new Map<string, Set<string> | null>(); // user:preset -> mints already matched (null: not run yet)
+  setInterval(() => {
+    if (!engine.live) return;
+    for (const [user, list] of Object.entries(presets)) {
+      if (!engine.settings[user]) continue;
+      for (const p of list) {
+        if (!p.alert) continue;
+        const key = `${user}:${p.id}`;
+        const now = engine.tokenList({ ...filtersFrom(p.filters), limit: 50 }, user).tokens;
+        const seen = presetSeen.get(key);
+        if (seen) {
+          let sent = 0;
+          for (const t of now) {
+            if (seen.has(t.mint)) continue;
+            seen.add(t.mint);
+            if (sent++ < 3) engine.notify(user, "warn", t.mint, `matches your preset "${p.name}" · ${t.mcap.toFixed(0)} SOL mcap · ${t.ageMin < 60 ? Math.round(t.ageMin) + " min" : (t.ageMin / 60).toFixed(1) + " h"} old`, `preset:${p.id}:${t.mint}`);
+          }
+          if (seen.size > 5000) presetSeen.set(key, new Set(now.map((t) => t.mint)));
+        } else presetSeen.set(key, new Set(now.map((t) => t.mint)));
+      }
+    }
+  }, 20_000).unref();
+
+  // notes: the highest and lowest market cap in the hour after each note, while the book still has it
+  setInterval(() => {
+    if (!engine.live || !existsSync(NOTES)) return;
+    const lines = readFileSync(NOTES, "utf8").split("\n").filter(Boolean);
+    let changed = false;
+    const out = lines.map((l) => {
+      const n = JSON.parse(l);
+      if (n.done || !n.summary) return l;
+      const tok = engine.book.get(n.mint), end = n.t + 3600_000;
+      if (tok) {
+        let hi = n.hi1h ?? n.summary.mcap, lo = n.lo1h ?? n.summary.mcap;
+        for (const tr of tok.recent) if (tr.t >= n.t && tr.t <= end) (hi = Math.max(hi, tr.mcap)), (lo = Math.min(lo, tr.mcap));
+        if (hi !== n.hi1h || lo !== n.lo1h) (n.hi1h = hi), (n.lo1h = lo), (changed = true);
+      }
+      if (Date.now() > end + 60_000) (n.done = true), (changed = true);
+      return JSON.stringify(n);
+    });
+    if (changed) writeFileSync(NOTES, out.join("\n") + "\n");
+  }, 60_000).unref();
 
   const server = createServer(async (req, res) => {
     try {
@@ -373,18 +434,64 @@ async function main(): Promise<void> {
         // follow a migrated token's pool for a while so the next check is live
         const pool = poolForMint(mint);
         if (!poolMint.has(pool)) poolMint.set(pool, mint), mentions.add(pool), setTimeout(() => !heldPools.has(pool) && mentions.remove(pool), 30 * 60_000).unref();
-        const r = engine.check(mint);
-        if (!r) {
-          const meta = await nameOf(mint);
-          return send(res, 200, { mint, unknown: true, name: meta?.name ?? "", symbol: meta?.symbol ?? "" });
-        }
-        return send(res, 200, await named(r));
+        const r = engine.check(mint, user);
+        // name and social links from the token's metadata file (cached; don't wait long for it)
+        const meta = await Promise.race([nameOf(mint), new Promise<null>((ok) => setTimeout(() => ok(null), 1_500))]);
+        const links = meta ? { twitter: meta.twitter, telegram: meta.telegram, website: meta.website, description: meta.description } : null;
+        if (!r) return send(res, 200, { mint, unknown: true, name: meta?.name ?? "", symbol: meta?.symbol ?? "", links });
+        return send(res, 200, { ...r, name: r.name || meta?.name || "", symbol: meta?.symbol || r.symbol, links });
       }
       case "/api/bigwallets": {
         const mint = (url.searchParams.get("mint") ?? "").trim();
         if (!isAddress(mint)) return send(res, 400, { error: "not a Solana address" });
         const tok = engine.book.get(mint);
         return send(res, 200, { mint, symbol: tok?.symbol ?? "", name: tok?.name ?? "", hasKey: engine.hasGmgnKey(user), ...(await engine.bigWallets(user, mint)) });
+      }
+      case "/api/chart": {
+        const mint = (url.searchParams.get("mint") ?? "").trim();
+        if (!isAddress(mint)) return send(res, 400, { error: "not a Solana address" });
+        return send(res, 200, engine.chart(mint, user) ?? { trades: [], feed: [], marks: [] });
+      }
+      case "/api/tokens": {
+        return send(res, 200, { solUsd: engine.solUsd, ...engine.tokenList(filtersFrom(Object.fromEntries(url.searchParams)), user) });
+      }
+      case "/api/note": {
+        // "I'd buy this": the token's state at this moment, to test the user's picks later
+        if (req.method !== "POST" || !String(req.headers["content-type"]).startsWith("application/json")) return send(res, 400, { error: "POST JSON" });
+        const origin = req.headers.origin;
+        if (origin && new URL(origin).host !== req.headers.host) return send(res, 403, { error: "wrong origin" });
+        const j = JSON.parse(await body(req));
+        const mint = String(j.mint ?? "").trim();
+        if (!isAddress(mint)) return send(res, 400, { error: "not a Solana address" });
+        const c = engine.check(mint);
+        const note = { t: Date.now(), user, mint, symbol: c?.symbol ?? "", text: String(j.text ?? "").trim().slice(0, 300), summary: c?.summary ?? null };
+        appendFileSync(NOTES, JSON.stringify(note) + "\n");
+        log.info(`web: ${user} noted ${mint}`);
+        return send(res, 200, { ok: true });
+      }
+      case "/api/notes": {
+        const mine = !existsSync(NOTES) ? [] : readFileSync(NOTES, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((n) => n.user === user);
+        const notes = mine.slice(-30).reverse().map((n) => ({ t: n.t, mint: n.mint, symbol: n.symbol, text: n.text, mcap: n.summary?.mcap ?? null, nowMcap: engine.check(n.mint)?.summary.mcap ?? null,
+          hi1h: n.hi1h ?? null, lo1h: n.lo1h ?? null, done: !!n.done }));
+        return send(res, 200, { notes, total: mine.length });
+      }
+      case "/api/presets": {
+        // saved token-list filters; with alert on, a new matching token sends an alert
+        if (req.method === "POST") {
+          if (!String(req.headers["content-type"]).startsWith("application/json")) return send(res, 400, { error: "POST JSON" });
+          const origin = req.headers.origin;
+          if (origin && new URL(origin).host !== req.headers.host) return send(res, 403, { error: "wrong origin" });
+          const j = JSON.parse(await body(req));
+          const list = (Array.isArray(j.presets) ? j.presets : []).slice(0, 20).map((p: any) => ({
+            id: String(p.id ?? "").slice(0, 20) || Math.random().toString(36).slice(2, 10), name: String(p.name ?? "").trim().slice(0, 40) || "preset", alert: !!p.alert,
+            filters: Object.fromEntries(Object.entries(p.filters ?? {}).filter(([k, v]) => /^[a-zA-Z]{1,20}$/.test(k) && typeof v === "string").slice(0, 30).map(([k, v]) => [k, (v as string).slice(0, 60)])),
+          }));
+          presets[user] = list;
+          writeFileSync(PRESETS, JSON.stringify(presets, null, 2));
+          for (const p of list) if (!presetSeen.has(`${user}:${p.id}`)) presetSeen.set(`${user}:${p.id}`, null); // first run only records what matches now
+          return send(res, 200, { presets: list });
+        }
+        return send(res, 200, { presets: presets[user] ?? [] });
       }
       case "/api/bot":
         res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });

@@ -121,6 +121,13 @@ class WebBook extends TokenBook {
   }
 }
 
+/** The Check tab's token filters: market caps in SOL, ages in minutes, risk 0..1, percentages 0..100. */
+export interface TokenFilters {
+  minMcap: number; maxMcap: number; minAge: number; maxAge: number; activeMin: number; minVol5m: number; minChange5m: number; minHolders: number;
+  maxRisk: number; maxBundle: number; hideDevSold: boolean; maxTop10: number; maxOffHigh: number; copiedOnly: boolean; venue: string; text: string; sort: string; limit: number;
+}
+const SUMMARY_MAX = 1500;
+
 export const short = (a: string) => `${a.slice(0, 4)}…${a.slice(-4)}`;
 const symbolOf = (tok: Token | undefined, mint: string) => tok?.symbol || short(mint);
 
@@ -233,13 +240,20 @@ export class Engine {
   }
 
   private record(wallet: string, mint: string, tr: Trade, share: number | null): void {
+    const list = this.walletTrades.get(wallet) ?? [];
+    // the same trade twice: the RPC repeats notifications (the raw log has both), or the live feed and the
+    // chain both saw it. Same token, side and amount (in base units) within 10 minutes is one trade: the
+    // public feed can deliver a trade a minute after its block time.
+    for (let i = list.length - 1; i >= 0 && i >= list.length - 300; i--) {
+      const x = list[i];
+      if (x.mint === mint && x.buy === tr.buy && x.tokens === tr.tokens && Math.abs(x.t - tr.t) < 600_000) return;
+    }
     const key = `${wallet}:${mint}`;
     const c = this.costs.get(key) ?? { buySol: 0, sellSol: 0, bought: 0, sold: 0 };
     if (tr.buy) (c.buySol += tr.sol), (c.bought += tr.tokens);
     else (c.sellSol += tr.sol), (c.sold += tr.tokens);
     this.costs.set(key, c);
     if (this.own.has(wallet)) this.ownVersion++;
-    const list = this.walletTrades.get(wallet) ?? [];
     list.push({ ...tr, mint, share });
     if (list.length > MAX_WALLET_TRADES && !this.own.has(wallet)) list.shift(); // own wallets: all of it, for History
     this.walletTrades.set(wallet, list);
@@ -972,8 +986,12 @@ export class Engine {
 
   /** Sells of the user's copied wallets in this token during the last 24 h. */
   private copiedSells(copied: string[], mint: string) {
-    return copied.flatMap((w) => (this.walletTrades.get(w) ?? []).filter((tr) => tr.mint === mint && !tr.buy)
-      .map((tr) => ({ wallet: w, t: tr.t, sol: tr.sol, share: tr.share })));
+    // only sells after its latest buy: a wallet that sold and bought the token again holds it now
+    return copied.flatMap((w) => {
+      const trades = (this.walletTrades.get(w) ?? []).filter((tr) => tr.mint === mint);
+      const lastBuy = trades.reduce((t, tr) => (tr.buy ? Math.max(t, tr.t) : t), 0);
+      return trades.filter((tr) => !tr.buy && tr.t > lastBuy).map((tr) => ({ wallet: w, t: tr.t, sol: tr.sol, share: tr.share }));
+    });
   }
 
   walletsOf(user: string) {
@@ -1008,11 +1026,106 @@ export class Engine {
     });
   }
 
-  check(mint: string) {
+  private listSums = new Map<string, { at: number; lastT: number; sum: Summary }>();
+
+  /** Every token in the book matching the Check tab's filters (market caps in SOL, ages in minutes). */
+  /** Tokens the user's copied wallets bought: mint -> wallet, time of the first buy, still holding. */
+  copiedBuys(user: string) {
+    const out = new Map<string, { wallet: string; t: number; sol: number; holds: boolean }>();
+    for (const w of this.settings[user]?.copied ?? []) {
+      const net = new Map<string, number>();
+      for (const tr of this.walletTrades.get(w) ?? []) {
+        net.set(tr.mint, (net.get(tr.mint) ?? 0) + (tr.buy ? tr.tokens : -tr.tokens));
+        if (tr.buy && !out.has(tr.mint)) out.set(tr.mint, { wallet: w, t: tr.t, sol: tr.sol, holds: true });
+      }
+      for (const [m, x] of out) if (x.wallet === w) x.holds = (net.get(m) ?? 0) > 0;
+    }
+    return out;
+  }
+
+  tokenList(q: TokenFilters, user = "") {
+    const now = Date.now();
+    const copied = this.copiedBuys(user);
+    const text = q.text.toLowerCase();
+    type Row = { mint: string; symbol: string; name: string; mcap: number; ath: number; ageMin: number; launchSeen: boolean; lastT: number; vol5m: number; change5m: number | null; holders: number; migrated: boolean;
+      risk: number | null; bundlePct: number | null; devSold: boolean | null; devHoldPct: number | null; top10: number;
+      copied: { wallet: string; t: number; sol: number; holds: boolean } | null };
+    const rows: Row[] = [];
+    for (const tok of this.book.all()) {
+      if (tok.mcap < q.minMcap || tok.mcap > q.maxMcap || now - tok.lastT > q.activeMin * 60_000) continue;
+      if (q.venue === "curve" ? tok.migrated : q.venue === "migrated" ? !tok.migrated : false) continue;
+      // age from the launch when we saw it, else at least since we first saw the token
+      const born = tok.launch?.t ?? tok.firstSeen;
+      const ageMin = (now - born) / 60_000;
+      if (ageMin < q.minAge || ageMin > q.maxAge || tok.balances.size < q.minHolders) continue;
+      if (q.copiedOnly && !copied.has(tok.mint)) continue;
+      if (tok.ath > 0 && 1 - tok.mcap / tok.ath > q.maxOffHigh) continue;
+      if (text && !(tok.symbol.toLowerCase().includes(text) || tok.name.toLowerCase().includes(text) || tok.mint.toLowerCase() === text)) continue;
+      let vol5m = 0, m5: number | null = tok.firstSeen <= now - 5 * 60_000 ? tok.before : null;
+      for (const tr of tok.recent) {
+        if (tr.t >= now - 5 * 60_000) vol5m += tr.sol;
+        else m5 = tr.mcap;
+      }
+      const change5m = m5 ? tok.mcap / m5 - 1 : null;
+      if (vol5m < q.minVol5m || (q.minChange5m > -1 && (change5m ?? -1) < q.minChange5m)) continue;
+      rows.push({ mint: tok.mint, symbol: symbolOf(tok, tok.mint), name: tok.name, mcap: tok.mcap, ath: tok.ath, ageMin, launchSeen: !!tok.launch, lastT: tok.lastT, vol5m, change5m, holders: tok.balances.size, migrated: tok.migrated,
+        risk: null, bundlePct: null, devSold: null, devHoldPct: null, top10: 0, copied: copied.get(tok.mint) ?? null });
+    }
+    const key: Record<string, (r: Row) => number> = {
+      mcap: (r) => -r.mcap, new: (r) => r.ageMin, vol: (r) => -r.vol5m, change: (r) => -(r.change5m ?? -Infinity), holders: (r) => -r.holders, active: (r) => -r.lastT,
+      risk: (r) => r.risk ?? 2, top10: (r) => r.top10,
+    };
+    const byCheap = q.sort === "risk" || q.sort === "top10" ? key.vol : key[q.sort] ?? key.vol;
+    rows.sort((a, b) => byCheap(a) - byCheap(b));
+    // the full summary (dump risk, holders, dev, bundle) is costly: only for the first SUMMARY_MAX rows
+    const scored = rows.slice(0, SUMMARY_MAX);
+    for (const r of scored) {
+      // reuse a summary of the same trade state for 10 s: the list refreshes every few seconds
+      const tok = this.book.get(r.mint)!, c = this.listSums.get(r.mint);
+      const sum = c && c.lastT === tok.lastT && now - c.at < 10_000 ? c.sum : summarize(tok, this.book.smart, now, !!this.livePrice(r.mint));
+      if (sum !== c?.sum) this.listSums.set(r.mint, { at: now, lastT: tok.lastT, sum });
+      Object.assign(r, { risk: sum.dumpRisk, bundlePct: sum.bundle ? sum.bundle.holdPct : null, devSold: sum.dev ? sum.dev.soldSol > 0.01 : null, devHoldPct: sum.dev ? sum.dev.holdPct : null, top10: sum.top10 });
+    }
+    const kept = scored.filter((r) => (q.maxRisk >= 1 || (r.risk ?? 0) <= q.maxRisk) && (q.maxBundle >= 100 || (r.bundlePct ?? 0) <= q.maxBundle) &&
+      (!q.hideDevSold || r.devSold !== true) && r.top10 <= q.maxTop10);
+    if (this.listSums.size > 20_000) for (const [m, c] of this.listSums) if (now - c.at > 60_000) this.listSums.delete(m);
+    const k = key[q.sort] ?? key.vol;
+    kept.sort((a, b) => k(a) - k(b));
+    return { total: kept.length, capped: rows.length > SUMMARY_MAX, tokens: kept.slice(0, q.limit) };
+  }
+
+  /** The token's trades of the last hour for the check's candle chart: [time, market cap SOL, SOL, buy 1/0]. */
+  chart(mint: string, user: string) {
+    const tok = this.book.get(mint);
+    if (!tok) return null;
+    const r4 = (x: number) => Math.round(x * 1e4) / 1e4;
+    const feed = tok.recent.slice(-30).reverse().map((tr) => ({ t: tr.t, buy: tr.buy, sol: r4(tr.sol), mcap: r4(tr.mcap), wallet: tr.user, tags: this.walletTags(tok, tr.user, user) }));
+    // the user's own and copied wallets' trades, drawn on the chart
+    const own = new Set(this.settings[user]?.wallets ?? []), copied = new Set(this.settings[user]?.copied ?? []);
+    const marks = tok.recent.filter((tr) => own.has(tr.user) || copied.has(tr.user)).map((tr) => ({ t: tr.t, mcap: r4(tr.mcap), buy: tr.buy, sol: r4(tr.sol), who: own.has(tr.user) ? "you" : short(tr.user) }));
+    return { before: tok.before, firstSeen: tok.firstSeen, trades: tok.recent.map((tr) => [tr.t, r4(tr.mcap), r4(tr.sol), tr.buy ? 1 : 0]), feed, marks };
+  }
+
+  /** What we know about a wallet in this token: dev, launch bundle, sniper, smart, the user's own or copied wallet. */
+  private walletTags(tok: Token, w: string, user: string): string[] {
+    const tags: string[] = [];
+    const l = tok.launch;
+    if (l && (w === l.creator || w === l.user)) tags.push("dev");
+    if (tok.bundle.has(w)) tags.push("bundle");
+    if (tok.snipers.has(w)) tags.push("sniper");
+    if (this.book.smart.has(w)) tags.push("smart");
+    if (this.settings[user]?.wallets.includes(w)) tags.push("you");
+    if (this.settings[user]?.copied.includes(w)) tags.push("copied");
+    return tags;
+  }
+
+  check(mint: string, user?: string) {
     const tok = this.book.get(mint);
     if (!tok) return null;
     const sum = summarize(tok, this.book.smart, Date.now(), !!this.livePrice(mint));
-    return { mint, symbol: symbolOf(tok, mint), name: tok.name, summary: sum, signals: signals(sum, []) };
+    // 10 largest holders we know of (from the trades seen; the pool's own account never trades)
+    const holders = user ? [...tok.balances].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([w, b]) => ({ wallet: w, pct: (b / 1e15) * 100, tags: this.walletTags(tok, w, user) })) : [];
+    return { mint, symbol: symbolOf(tok, mint), name: tok.name, summary: sum, signals: signals(sum, []), holders, copied: user ? this.copiedBuys(user).get(mint) ?? null : null };
   }
 }
 

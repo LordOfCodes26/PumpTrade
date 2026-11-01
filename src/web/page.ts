@@ -167,6 +167,14 @@ details{margin-top:10px}summary{cursor:pointer;color:var(--accent);font-size:13p
 @media (max-width:640px){.trow{grid-template-columns:minmax(0,1fr) auto}.tc{grid-column:1/-1;justify-content:flex-start;margin-top:-4px}}
 .toklink{color:inherit}.toklink:hover b{color:var(--accent);text-decoration:underline}
 .hidden{display:none!important}
+.filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px 10px}.filters label{font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.4px;font-weight:600;display:flex;flex-direction:column;gap:4px}.filters input,.filters select{padding:7px 10px;font-size:13.5px;text-transform:none;letter-spacing:0;font-weight:400;color:var(--fg,inherit)}.filters .btn{height:34px}
+.chart{margin-top:14px;background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:8px 10px 4px}.chart .tfs{display:flex;gap:6px;align-items:center;font-size:12px;color:var(--faint)}.chart .tfs button{background:none;border:1px solid var(--line2);border-radius:7px;padding:2px 8px;font-size:12px;cursor:pointer;color:var(--mute)}.chart .tfs button.on{border-color:var(--accent);color:var(--ink)}.chart svg{display:block;width:100%;height:240px}
+.presets{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}.presets:empty{display:none}.preset{display:inline-flex;align-items:center;border:1px solid var(--line2);border-radius:999px;font-size:12.5px;overflow:hidden}.preset button{background:none;border:0;padding:4px 9px;cursor:pointer;color:var(--ink)}.preset button+button{padding:4px 7px;color:var(--faint);border-left:1px solid var(--line)}.preset .bell.on{color:var(--warn)}
+.links{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}.desc{font-size:12.5px;color:var(--mute);margin-top:8px;max-height:3.6em;overflow:hidden}
+.twocol{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;margin-top:14px}.mini{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:12.5px}.mini h3{font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.5px;margin:2px 0 6px}.mini table td{padding:3px 4px}.mini .feed{max-height:260px;overflow-y:auto}
+.tag{display:inline-block;font-size:10.5px;font-weight:600;padding:0 5px;border-radius:5px;margin-left:3px;background:var(--line);color:var(--mute)}.tag.dev,.tag.bundle{background:var(--down-bg);color:var(--down)}.tag.sniper{background:var(--warn-bg);color:var(--warn)}.tag.smart,.tag.copied{background:var(--accent-bg);color:var(--accent)}.tag.you{background:var(--up-bg);color:var(--up)}
+.warnc{color:var(--warn)}
+#tl tbody tr{cursor:pointer}#tl tbody tr:hover{background:var(--card2)}
 </style></head><body>
 <header><div class="bar">
 <div class="brand"><img class="logo" src="/favicon.svg" alt="">PumpBot Desk</div>
@@ -195,9 +203,36 @@ details{margin-top:10px}summary{cursor:pointer;color:var(--accent);font-size:13p
     <div id="hist"><div class="empty">Loading…</div></div></div>
 </section>
 <section id="t-wallets" class="hidden"><div id="wal"></div></section>
-<section id="t-check" class="hidden"><div class="card"><div class="head"><h2>Check a token</h2></div>
+<section id="t-check" class="hidden"><div class="card"><div class="head"><h2>Tokens now</h2><span id="tlinfo" class="mute" style="font-size:12px"></span></div>
+  <div id="presets" class="presets"></div>
+  <form id="tlf" class="filters">
+    <label>Market cap min ($)<input name="minMcap" inputmode="decimal" placeholder="e.g. 5000"></label>
+    <label>Market cap max ($)<input name="maxMcap" inputmode="decimal" placeholder="any"></label>
+    <label>Age min (minutes)<input name="minAge" inputmode="decimal" placeholder="0"></label>
+    <label>Age max (minutes)<input name="maxAge" inputmode="decimal" placeholder="any"></label>
+    <label>Traded within<select name="active"><option value="1">1 min</option><option value="5">5 min</option><option value="10" selected>10 min</option><option value="60">1 hour</option><option value="1440">24 hours</option></select></label>
+    <label>Volume 5m min (SOL)<input name="minVol" inputmode="decimal" placeholder="0"></label>
+    <label>Change 5m min (%)<input name="minChange" inputmode="decimal" placeholder="any"></label>
+    <label>Holders min<input name="minHolders" inputmode="numeric" placeholder="0"></label>
+    <label>Off high max (%)<input name="maxOffHigh" inputmode="decimal" placeholder="any"></label>
+    <label>Dump risk max (%)<input name="maxRisk" inputmode="decimal" placeholder="any"></label>
+    <label>Bundles hold max (%)<input name="maxBundle" inputmode="decimal" placeholder="any"></label>
+    <label>Top 10 max (%)<input name="maxTop10" inputmode="decimal" placeholder="any"></label>
+    <label>Dev sold<select name="devSold"><option value="">Show all</option><option value="hide">Hide if dev sold</option></select></label>
+    <label>Copied wallet<select name="copied"><option value="">Show all</option><option value="only">Only tokens it bought</option></select></label>
+    <label>Type<select name="venue"><option value="">All</option><option value="curve">On the curve</option><option value="migrated">Migrated</option></select></label>
+    <label>Name / symbol<input name="q" autocomplete="off" placeholder="search"></label>
+    <label>Sort by<select name="sort"><option value="vol">Volume 5m</option><option value="change">Change 5m</option><option value="mcap">Market cap</option><option value="new">Newest</option><option value="holders">Holders</option><option value="active">Last trade</option><option value="risk">Lowest dump risk</option><option value="top10">Lowest top 10</option></select></label>
+    <label>&nbsp;<span style="display:flex;gap:6px"><button type="button" class="btn ghost" id="tlreset">Reset</button><button type="button" class="btn" id="tlsave">Save preset</button></span></label>
+  </form>
+  <div class="faint" style="font-size:12px;margin:8px 0">Tokens seen by the live feed in the last 24 h. Age counts from the launch, or from when we first saw the token if the launch was missed (marked ~). Click a token for the full check.</div>
+  <div id="tl"><div class="empty">Loading…</div></div></div>
+  <div class="card"><div class="head"><h2>Check a token</h2></div>
   <form id="checkf" class="search"><input id="mint" placeholder="Paste a token address (mint)" autocomplete="off"><button class="btn primary">Check</button></form>
-  <div id="chk"></div></div></section>
+  <div id="chk"></div></div>
+  <div class="card"><div class="head"><h2>My buy notes</h2><span id="notesn" class="mute" style="font-size:12px"></span></div>
+  <div class="faint" style="font-size:12px;margin-top:-6px">Press "I'd buy this" on a token check whenever a token looks like a buy to you. Its state is saved, so your picks can be tested against all other tokens later.</div>
+  <div id="notes"></div></div></section>
 <section id="t-bot" class="hidden"><div id="botv"></div></section>
 <section id="t-settings" class="hidden"><form id="setf" class="sets">
 <div class="card"><div class="head"><h2>Copy trading</h2><span id="a-today" class="mute" style="font-size:12px"></span></div>
@@ -615,12 +650,187 @@ async function wallets() {
   }).join("");
 }
 
+// "I'd buy this": saved with the token's state now, to test the user's picks later
+const noteRow = (mint) => '<form class="search notef" data-mint="' + esc(mint) + '" style="margin-top:14px"><input class="notet" maxlength="300" placeholder="Why? (optional, e.g. dev holds, strong buyers after dip)" autocomplete="off"><button class="btn">📝 I&#39;d buy this</button></form>';
+document.addEventListener("submit", async (e) => {
+  const f = e.target.closest(".notef"); if (!f) return;
+  e.preventDefault();
+  const b = f.querySelector("button"); b.disabled = true;
+  const x = await api("/api/note", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ mint: f.dataset.mint, text: f.querySelector(".notet").value }) }).catch((er) => ({ error: er.message }));
+  b.textContent = x.ok ? "✓ Noted" : x.error || "failed";
+  if (x.ok) { f.querySelector(".notet").value = ""; notes(); }
+  setTimeout(() => { b.disabled = false; b.textContent = "📝 I'd buy this"; }, 2000);
+});
+// "Tokens now": the live book with the user's filters (kept in this browser)
+const TLKEY = "tokenFilters";
+try { const f = JSON.parse(localStorage.getItem(TLKEY) || "{}"); for (const [k, v] of Object.entries(f)) { const el = $("#tlf").elements[k]; if (el) el.value = v; } } catch {}
+let tlTimer = null;
+$("#tlf").oninput = () => {
+  const f = Object.fromEntries(new FormData($("#tlf")));
+  try { localStorage.setItem(TLKEY, JSON.stringify(f)); } catch {}
+  clearTimeout(tlTimer); tlTimer = setTimeout(tokenList, 300);
+};
+$("#tlf").onsubmit = (e) => e.preventDefault();
+$("#tlreset").onclick = () => { $("#tlf").reset(); try { localStorage.removeItem(TLKEY); } catch {} tokenList(); };
+$("#tl").onclick = (e) => { const r = e.target.closest("tr[data-mint]"); if (r && !e.target.closest("[data-copy]")) { $("#dlgt").textContent = "Token check"; $("#dlg").showModal(); check(r.dataset.mint, $("#dlgb")); } };
+async function tokenList() {
+  const qs = new URLSearchParams(Object.entries(Object.fromEntries(new FormData($("#tlf")))).filter(([, v]) => v !== ""));
+  const d = await api("/api/tokens?" + qs);
+  $("#tlinfo").textContent = d.total + " match" + (d.total === 1 ? "" : "es") + (d.total > d.tokens.length ? " · showing " + d.tokens.length : "") + (d.capped ? " · narrow the filters: risk filters see the top 1500" : "");
+  $("#tl").innerHTML = !d.tokens.length ? '<div class="empty">No token matches these filters.</div>' : '<div class="scroll"><table><thead><tr><th>Token</th><th class="r">Market cap</th><th class="r">High</th><th class="r">Off high</th><th class="r">Age</th><th class="r">Vol 5m</th><th class="r">5m</th><th class="r">Holders</th><th class="r">Top 10</th><th class="r">Dump risk</th><th class="r">Bundles</th><th>Dev</th><th class="r">Last trade</th><th></th></tr></thead><tbody>' +
+    d.tokens.map((t) => '<tr data-mint="' + esc(t.mint) + '"><td><b>' + esc(t.symbol) + '</b> <span class="faint" style="font-size:12px">' + esc((t.name || "").slice(0, 24)) + "</span>" + copiedLabel(t.copied) + "</td>" +
+      '<td class="r">' + usd(t.mcap) + '</td><td class="r mute">' + usd(t.ath) + '</td>' + offHigh(t) + '<td class="r">' + (t.launchSeen ? "" : "~") + (t.ageMin < 1 ? Math.round(t.ageMin * 60) + "s" : dur(t.ageMin * 60)) + '</td><td class="r">' + sol(t.vol5m, 1) + "</td>" +
+      '<td class="r ' + (t.change5m == null ? "" : cls(t.change5m)) + '">' + (t.change5m == null ? "—" : sgn(t.change5m * 100, 0) + "%") + '</td><td class="r">' + t.holders + '</td><td class="r' + (t.top10 >= 50 ? " down" : "") + '">' + Math.round(t.top10) + "%</td>" +
+      '<td class="r' + (t.risk != null && t.risk >= 0.25 ? " down" : "") + '">' + (t.risk == null ? '<span class="faint">—</span>' : Math.round(t.risk * 100) + "%") + "</td>" +
+      '<td class="r' + (t.bundlePct != null && t.bundlePct >= 20 ? " down" : "") + '">' + (t.bundlePct == null ? '<span class="faint">—</span>' : Math.round(t.bundlePct) + "%") + "</td>" +
+      "<td>" + (t.devSold == null ? '<span class="faint">—</span>' : t.devSold ? '<span class="down">sold</span>' : '<span class="mute">holds ' + t.devHoldPct.toFixed(1) + "%</span>") + "</td>" +
+      '<td class="r mute">' + ago(t.lastT) + "</td>" +
+      "<td>" + (t.migrated ? '<span class="pill">migrated</span>' : "") + "</td></tr>").join("") + "</tbody></table></div>";
+}
+
+// saved filter presets (on the server, so alerts work with the page closed)
+let presets = [];
+const formNow = () => Object.fromEntries([...new FormData($("#tlf"))].filter(([, v]) => v !== ""));
+function drawPresets() {
+  $("#presets").innerHTML = presets.map((p, i) => '<span class="preset"><button type="button" data-pi="' + i + '" title="Apply">' + esc(p.name) + '</button><button type="button" class="bell' + (p.alert ? " on" : "") + '" data-pb="' + i + '" title="' + (p.alert ? "Alerts on: you get an alert when a new token matches. Click to turn off" : "Alert me when a new token matches") + '">' + (p.alert ? "🔔" : "🔕") + '</button><button type="button" data-pd="' + i + '" title="Delete">×</button></span>').join("");
+}
+async function savePresets() {
+  const d = await api("/api/presets", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ presets }) }).catch(() => null);
+  if (d && d.presets) presets = d.presets;
+  drawPresets();
+}
+api("/api/presets").then((d) => { presets = d.presets || []; drawPresets(); }).catch(() => {});
+$("#tlsave").onclick = () => {
+  const name = prompt("Name for these filters (e.g. fresh runners):");
+  if (!name) return;
+  presets.push({ name: name.slice(0, 40), alert: false, filters: formNow() });
+  savePresets();
+};
+$("#presets").onclick = (e) => {
+  const a = e.target.closest("[data-pi]"), b = e.target.closest("[data-pb]"), x = e.target.closest("[data-pd]");
+  if (a) { const f = presets[+a.dataset.pi].filters; $("#tlf").reset(); for (const [k, v] of Object.entries(f)) { const el = $("#tlf").elements[k]; if (el) el.value = v; } $("#tlf").oninput(); }
+  if (b) { presets[+b.dataset.pb].alert = !presets[+b.dataset.pb].alert; savePresets(); }
+  if (x && confirm('Delete preset "' + presets[+x.dataset.pd].name + '"?')) { presets.splice(+x.dataset.pd, 1); savePresets(); }
+};
+
+async function notes() {
+  const d = await api("/api/notes");
+  $("#notesn").textContent = d.total ? d.total + " noted" : "";
+  $("#notes").innerHTML = !d.notes.length ? '<div class="empty">No notes yet.</div>' : '<div class="scroll"><table><thead><tr><th>When</th><th>Token</th><th>Why</th><th class="r">Mcap then</th><th class="r">High 1h</th><th class="r">Low 1h</th><th class="r">Now</th></tr></thead><tbody>' +
+    d.notes.map((n) => {
+      const ch = n.mcap && n.nowMcap ? n.nowMcap / n.mcap - 1 : null;
+      const rel = (v) => v == null || !n.mcap ? '<span class="faint">—</span>' : usd(v) + ' <span class="' + cls(v / n.mcap - 1) + '">' + sgn((v / n.mcap - 1) * 100, 0) + "%</span>" + (n.done ? "" : ' <span class="faint" title="still within the hour">…</span>');
+      return "<tr><td class=mute>" + ago(n.t) + '</td><td><button class="pill chk" data-check="' + esc(n.mint) + '">' + esc(n.symbol || short(n.mint)) + "</button></td><td>" + esc(n.text) + '</td><td class="r">' + (n.mcap == null ? "—" : usd(n.mcap)) + '</td><td class="r">' + rel(n.hi1h) + '</td><td class="r">' + rel(n.lo1h) + '</td><td class="r">' + (n.nowMcap == null ? "—" : usd(n.nowMcap) + (ch == null ? "" : ' <span class="' + cls(ch) + '">' + sgn(ch * 100, 0) + "%</span>")) + "</td></tr>";
+    }).join("") + "</tbody></table></div>";
+}
+
+// candle chart of the last hour of trades (market cap in USD), redrawn every 3 s while it is on screen
+const TFS = [5, 15, 60, 300];
+let chartTf = 0; try { chartTf = +localStorage.getItem("chartTf") || 0; } catch {}
+function chartBox(mint) {
+  return '<div class="chart" data-chart="' + esc(mint) + '"><div class="tfs">' + TFS.map((s) => '<button type="button" data-tf="' + s + '">' + (s < 60 ? s + "s" : s / 60 + "m") + "</button>").join("") +
+    '<span style="margin-left:auto" class="cinfo">last 60 min · live feed</span></div><svg></svg></div>';
+}
+async function drawChart(box) {
+  const d = await api("/api/chart?mint=" + encodeURIComponent(box.dataset.chart)).catch(() => null);
+  if (!d || !box.isConnected) return;
+  const svg = box.querySelector("svg"), W = svg.clientWidth || 600, H = 240, padR = 62, volH = 40, top = 8, bottom = 18;
+  const tr = d.trades;
+  if (!tr.length) { svg.innerHTML = '<text x="50%" y="50%" text-anchor="middle" fill="var(--faint)" font-size="13">No trades in the last hour</text>'; return; }
+  const span = (Date.now() - tr[0][0]) / 1000;
+  const tf = chartTf || TFS.find((s) => span / s <= 60) || 300;
+  for (const b of box.querySelectorAll("[data-tf]")) b.classList.toggle("on", +b.dataset.tf === tf);
+  const ms = tf * 1000, n = Math.max(10, Math.floor((W - padR) / 9));
+  const end = Math.floor(Date.now() / ms) * ms, start = end - (n - 1) * ms;
+  let prev = d.before ?? tr[0][1];
+  for (const x of tr) { if (x[0] >= start) break; prev = x[1]; }
+  const cs = [];
+  let i = 0;
+  for (let b = start; b <= end; b += ms) {
+    const c = { o: prev, h: prev, l: prev, c: prev, buy: 0, sell: 0 };
+    while (i < tr.length && tr[i][0] < b + ms) {
+      const x = tr[i++];
+      if (x[0] < b) continue;
+      c.h = Math.max(c.h, x[1]); c.l = Math.min(c.l, x[1]); c.c = x[1];
+      x[3] ? (c.buy += x[2]) : (c.sell += x[2]);
+    }
+    prev = c.c; cs.push(c);
+  }
+  // before the token appeared: no candle
+  const first = Math.floor(tr[0][0] / ms) * ms;
+  const vis = cs.map((c, k) => (start + k * ms >= first ? c : null));
+  const lo = Math.min(...vis.filter(Boolean).map((c) => c.l)), hi = Math.max(...vis.filter(Boolean).map((c) => c.h));
+  const pr = hi - lo || hi * 0.02 || 1, y0 = lo - pr * 0.05, y1 = hi + pr * 0.05;
+  const ph = H - volH - top - bottom, Y = (v) => top + ph - ((v - y0) / (y1 - y0)) * ph;
+  const vmax = Math.max(...vis.filter(Boolean).map((c) => c.buy + c.sell), 1e-9);
+  const cw = (W - padR) / n, bw = Math.max(1, cw * 0.65);
+  let out = "";
+  for (let k = 0; k <= 3; k++) {
+    const v = y0 + ((y1 - y0) * k) / 3, y = Y(v);
+    out += '<line x1="0" x2="' + (W - padR) + '" y1="' + y + '" y2="' + y + '" stroke="var(--line)" stroke-width="1"/><text x="' + (W - padR + 6) + '" y="' + (y + 4) + '" fill="var(--faint)" font-size="11">' + usd(v) + "</text>";
+  }
+  vis.forEach((c, k) => {
+    if (!c) return;
+    const x = k * cw + cw / 2, up = c.c >= c.o, col = up ? "var(--up)" : "var(--down)";
+    out += '<line x1="' + x + '" x2="' + x + '" y1="' + Y(c.h) + '" y2="' + Y(c.l) + '" stroke="' + col + '" stroke-width="1"/>';
+    const yt = Y(Math.max(c.o, c.c)), yb = Y(Math.min(c.o, c.c));
+    out += '<rect x="' + (x - bw / 2) + '" y="' + yt + '" width="' + bw + '" height="' + Math.max(1, yb - yt) + '" fill="' + col + '"/>';
+    const v = c.buy + c.sell;
+    if (v > 0) { const vh = (v / vmax) * (volH - 4); out += '<rect x="' + (x - bw / 2) + '" y="' + (H - bottom - vh) + '" width="' + bw + '" height="' + vh + '" fill="' + col + '" opacity=".35"/>'; }
+  });
+  for (let k = 0; k < n; k += Math.ceil(n / 5)) {
+    const t = new Date(start + k * ms);
+    out += '<text x="' + (k * cw + cw / 2) + '" y="' + (H - 4) + '" text-anchor="middle" fill="var(--faint)" font-size="11">' + t.toTimeString().slice(0, tf < 60 ? 8 : 5) + "</text>";
+  }
+  // the user's own and copied wallets' trades: ▲ buy below the candle, ▼ sell above it
+  for (const m of d.marks || []) {
+    if (m.t < start) continue;
+    const k = Math.floor((m.t - start) / ms), x = k * cw + cw / 2, y = Y(m.mcap), col = m.buy ? "var(--up)" : "var(--down)";
+    const pts = m.buy ? [x, y + 4, x - 5, y + 13, x + 5, y + 13] : [x, y - 4, x - 5, y - 13, x + 5, y - 13];
+    out += '<polygon points="' + pts.join(",") + '" fill="' + col + '" stroke="var(--bg)" stroke-width="1"><title>' + esc(m.who + (m.buy ? " bought " : " sold ") + sol(m.sol, 3) + " SOL at " + usd(m.mcap)) + "</title></polygon>";
+  }
+  const last = tr[tr.length - 1][1], ly = Y(last);
+  out += '<line x1="0" x2="' + (W - padR) + '" y1="' + ly + '" y2="' + ly + '" stroke="var(--accent)" stroke-dasharray="3 3" stroke-width="1"/><rect x="' + (W - padR + 2) + '" y="' + (ly - 9) + '" width="' + (padR - 4) + '" height="18" rx="4" fill="var(--accent)"/><text x="' + (W - padR + 6) + '" y="' + (ly + 4) + '" fill="#fff" font-size="11" font-weight="600">' + usd(last) + "</text>";
+  svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+  svg.innerHTML = out;
+  box.querySelector(".cinfo").textContent = tr.length + " trades · last 60 min" + ((d.marks || []).length ? " · ▲▼ your / copied wallets' trades" : "");
+  drawFeed(box, d.feed);
+}
+function startChart(el) {
+  const box = el.querySelector("[data-chart]");
+  if (!box) return;
+  box.onclick = (e) => { const b = e.target.closest("[data-tf]"); if (!b) return; chartTf = +b.dataset.tf; try { localStorage.setItem("chartTf", chartTf); } catch {} drawChart(box); };
+  drawChart(box);
+  // stop once the chart is replaced or its dialog closed
+  const timer = setInterval(() => (box.isConnected && box.offsetParent ? !document.hidden && drawChart(box) : clearInterval(timer)), 3000);
+}
+
+// "a wallet you copy bought this": who, when, for how much, and whether it still holds
+const copiedLabel = (c) => !c ? "" : ' <span class="pill ' + (c.holds ? "ok" : "warn") + '" style="font-size:11px" title="' + esc(short(c.wallet) + " bought " + sol(c.sol, 2) + " SOL " + ago(c.t) + " ago" + (c.holds ? ", still holds" : ", sold since")) + '">' + short(c.wallet) + (c.holds ? " bought" : " bought · sold") + "</span>";
+// how far below its high the token is; orange from 40%, like the check's "off high" warning
+const offHigh = (t) => { const x = t.ath > 0 ? 1 - t.mcap / t.ath : 0; return '<td class="r' + (x >= 0.4 ? " warnc" : "") + '"' + (x >= 0.4 ? ' title="' + Math.round(x * 100) + '% below its high"' : "") + ">" + (x >= 0.4 ? "● " : "") + Math.round(x * 100) + "%</td>"; };
+const tagsHtml = (tags) => (tags || []).map((t) => '<span class="tag ' + t + '">' + t + "</span>").join("");
+function holdersTable(hs) {
+  if (!hs || !hs.length) return '<div class="faint">No holders seen yet.</div>';
+  return "<table><tbody>" + hs.map((h, i) => '<tr><td class="faint">' + (i + 1) + '</td><td><a class="mono" target="_blank" rel="noopener noreferrer" href="https://solscan.io/account/' + esc(h.wallet) + '">' + short(h.wallet) + "</a>" + tagsHtml(h.tags) + '</td><td class="r' + (h.pct >= 5 ? " down" : "") + '">' + h.pct.toFixed(1) + "%</td></tr>").join("") + "</tbody></table>" +
+    '<div class="faint" style="margin-top:4px">From the trades the live feed saw. The pool and big wallets that never traded since we watched are not listed.</div>';
+}
+function drawFeed(box, feed) {
+  const el = box.closest(".card, dialog, #chk")?.querySelector("[data-feed]") || document.querySelector("[data-feed]");
+  if (!el) return;
+  el.innerHTML = !feed || !feed.length ? '<div class="faint">No trades in the last hour.</div>' : "<table><tbody>" + feed.map((x) =>
+    '<tr><td class="faint">' + ago(x.t) + '</td><td class="' + (x.buy ? "up" : "down") + '">' + (x.buy ? "buy" : "sell") + '</td><td class="r">' + sol(x.sol, 2) + '</td><td class="r mute">' + usd(x.mcap) + '</td><td><span class="mono">' + short(x.wallet) + "</span>" + tagsHtml(x.tags) + "</td></tr>").join("") + "</tbody></table>";
+}
+
 async function check(mint, el = $("#chk")) {
   el.innerHTML = '<div class="empty">Checking…</div>';
   const d = await api("/api/token?mint=" + encodeURIComponent(mint));
   if (d.error) { el.innerHTML = '<div class="verdict high">' + esc(d.error) + "</div>"; return; }
-  const title = '<div class="tok" style="margin-top:16px">' + ava(d.symbol, d.mint) + '<div class="t"><b>' + esc(d.symbol || short(d.mint)) + '</b><div class="sub">' + esc(d.name) + " · <span class=mono>" + short(d.mint) + "</span> " + copyBtn(d.mint) + "</div></div></div>";
-  if (d.unknown) { el.innerHTML = title + '<div class="verdict warn">No trades seen in the last 24 hours. If it migrated, check again in a minute: its pool is followed now.</div><div style="display:flex;gap:8px;flex-wrap:wrap">' + sellBtns(d.mint) + "</div>" + buyRow(d.mint); return; }
+  const L = d.links || {}, url = (u) => /^https?:[/][/]/i.test(u) ? u : "https://" + u;
+  const linkBtns = [L.twitter && ext(/^https?:/i.test(L.twitter) ? L.twitter : "https://x.com/" + encodeURIComponent(L.twitter.replace(/^@/, "")), "𝕏 Twitter", "btn sm"), L.telegram && ext(url(L.telegram), "Telegram", "btn sm"), L.website && ext(url(L.website), "Website", "btn sm")].filter(Boolean);
+  const title = '<div class="tok" style="margin-top:16px">' + ava(d.symbol, d.mint) + '<div class="t"><b>' + esc(d.symbol || short(d.mint)) + '</b>' + copiedLabel(d.copied) + '<div class="sub">' + esc(d.name) + " · <span class=mono>" + short(d.mint) + "</span> " + copyBtn(d.mint) + "</div></div></div>" +
+    (L.description ? '<div class="desc">' + esc(L.description) + "</div>" : "") + '<div class="links">' + (linkBtns.length ? linkBtns.join("") : '<span class="faint" style="font-size:12px">No X / Telegram / website in the token&#39;s metadata</span>') + "</div>";
+  if (d.unknown) { el.innerHTML = title + '<div class="verdict warn">No trades seen in the last 24 hours. If it migrated, check again in a minute: its pool is followed now.</div><div style="display:flex;gap:8px;flex-wrap:wrap">' + sellBtns(d.mint) + "</div>" + buyRow(d.mint) + noteRow(d.mint); return; }
   const s = d.summary, lv = level(d.signals);
   const verdict = lv === "hot" ? '<div class="verdict high">⚠ High risk: ' + esc(d.signals.filter((x) => x.level === "high").map((x) => x.text).join(", ")) + "</div>"
     : lv ? '<div class="verdict warn">Caution: ' + esc(d.signals.map((x) => x.text).join(", ")) + "</div>" : '<div class="verdict ok">✓ No warning signs right now</div>';
@@ -634,7 +844,8 @@ async function check(mint, el = $("#chk")) {
     st("Bundles", s.bundle ? s.bundle.wallets + " · " + s.bundle.launchPct.toFixed(0) + "% → " + s.bundle.holdPct.toFixed(0) + "%" : '<span class="faint">launch not seen</span>') +
     st("Smart wallets", s.smart.holding + " hold · " + s.smart.sold1h + " sold") + st("Age", s.ageMs == null ? "—" : dur(s.ageMs / 1000)) +
     st("Dump risk 5m", s.dumpRisk == null ? '<span class="faint">only for new curve tokens</span>' : '<span class="' + (s.dumpRisk >= 0.25 ? "down" : "") + '">' + Math.round(s.dumpRisk * 100) + "%</span> <span class=faint>(typical at this size " + (s.mcap >= 60 ? 40 : s.mcap >= 45 ? 7 : 1) + "%)</span>") + "</div>" +
-    buyRow(d.mint) + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">' + sellBtns(d.mint) + "</div>";
+    chartBox(d.mint) + '<div class="twocol"><div class="mini"><h3>Recent trades</h3><div class="feed" data-feed></div></div><div class="mini"><h3>Top holders</h3>' + holdersTable(d.holders) + "</div></div>" + buyRow(d.mint) + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">' + sellBtns(d.mint) + "</div>" + noteRow(d.mint);
+  startChart(el);
 }
 $("#checkf").onsubmit = (e) => { e.preventDefault(); const m = $("#mint").value.trim(); if (m) check(m); };
 
@@ -811,6 +1022,7 @@ async function tick() {
       const d = await api("/api/positions?since=" + lastAlert); onAlerts(d.alerts); firstLoad = false;
       if (tab === "wallets") await wallets();
       else if (tab === "bot") await bot();
+      else if (tab === "check") await Promise.all([tokenList(), notes()]);
     }
     setLive(true);
   } catch (e) { console.warn(e); setLive(false); }
