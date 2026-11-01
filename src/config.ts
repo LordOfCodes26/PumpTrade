@@ -283,6 +283,7 @@ export function loadConfig() {
 
   const cfg = {
     rpcWsUrl: process.env.RPC_WS_URL || "wss://api.mainnet-beta.solana.com",
+    rpcWsConnections: num("RPC_WS_CONNECTIONS", 3), // merged pump.fun streams: each one drops different transactions
     mode: str("MODE", "paper").toLowerCase(),
     strategies: names.map((n) => all[n as keyof typeof all]),
     paperSlippageBps: num("PAPER_SLIPPAGE_BPS", 200),

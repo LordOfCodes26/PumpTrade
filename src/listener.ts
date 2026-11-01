@@ -7,12 +7,17 @@ import { log } from "./log";
 /** Health of the main pump.fun stream, for the dashboard. */
 export const streamHealth = { connectedAt: 0, lastMessageAt: 0, reconnects: 0 };
 
-export function streamEvents(wsUrl: string, onEvent: (sig: string, ev: PumpEvent) => void): void {
-  let backoff = 1_000;
-  // The RPC can deliver a transaction twice (the public endpoint does it for about half of them)
+/**
+ * `connections` > 1 opens that many identical subscriptions and merges them: the public endpoint
+ * drops notifications in bursts that differ per connection (one alone caught 54-100% of on-chain
+ * pump.fun transactions in a test, three merged caught all of them).
+ */
+export function streamEvents(wsUrl: string, onEvent: (sig: string, ev: PumpEvent) => void, connections = 1): void {
+  // The RPC can deliver a transaction twice (the public endpoint does it for about half of them),
+  // and merged connections deliver it once each
   let seen = new Set<string>();
 
-  const connect = () => {
+  const connect = (n: number, backoff: number) => {
     const ws = new WebSocket(wsUrl, { maxPayload: 0 });
     let alive = true;
     const ping = setInterval(() => {
@@ -31,7 +36,7 @@ export function streamEvents(wsUrl: string, onEvent: (sig: string, ev: PumpEvent
         method: "logsSubscribe",
         params: [{ mentions: [PUMP_PROGRAM_ID.toBase58()] }, { commitment: "processed" }],
       }));
-      log.info(`subscribed to pump.fun logs via ${wsUrl.replace(/\?.*$/, "")}`); // no query string: it can hold an API key
+      log.info(`subscribed to pump.fun logs via ${wsUrl.replace(/\?.*$/, "")}${connections > 1 ? ` (connection ${n + 1}/${connections})` : ""}`); // no query string: it can hold an API key
     });
     ws.on("message", (raw) => {
       alive = true;
@@ -48,13 +53,12 @@ export function streamEvents(wsUrl: string, onEvent: (sig: string, ev: PumpEvent
     ws.on("close", () => {
       clearInterval(ping);
       streamHealth.reconnects++;
-      log.warn(`websocket closed; reconnecting in ${backoff / 1000}s`);
-      setTimeout(connect, backoff);
-      backoff = Math.min(backoff * 2, 30_000);
+      log.warn(`websocket${connections > 1 ? ` ${n + 1}` : ""} closed; reconnecting in ${backoff / 1000}s`);
+      setTimeout(() => connect(n, Math.min(backoff * 2, 30_000)), backoff);
     });
   };
 
-  connect();
+  for (let n = 0; n < connections; n++) setTimeout(() => connect(n, 1_000), n * 300);
 }
 
 /**

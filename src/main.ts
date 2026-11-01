@@ -693,12 +693,12 @@ function main(): void {
   log.setVerbose(args.includes("-v") || args.includes("--verbose"));
   const cfg = loadConfig();
 
-  if (args.includes("--watch")) return streamEvents(cfg.rpcWsUrl, watch);
+  if (args.includes("--watch")) return streamEvents(cfg.rpcWsUrl, watch, cfg.rpcWsConnections);
 
   const bot = new Bot(cfg);
   const names = cfg.strategies.map((p) => p.name);
   log.info(`paper trading strategies ${names.join(", ")} with ${cfg.strategies[0].paperStartBalanceSol.toFixed(2)} SOL each`);
-  streamEvents(cfg.rpcWsUrl, (sig, ev) => bot.onEvent(sig, ev));
+  streamEvents(cfg.rpcWsUrl, (sig, ev) => bot.onEvent(sig, ev), cfg.rpcWsConnections);
   setInterval(() => bot.housekeeping(), 5_000);
   setInterval(() => void bot.reconcileLeaders(), 300_000);
   setInterval(() => bot.stats(), 60_000);
