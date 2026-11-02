@@ -95,6 +95,9 @@ label.chk{display:flex!important;gap:8px;align-items:center;font-weight:500}labe
 .switch input:focus-visible+i{outline:2px solid var(--accent);outline-offset:2px}
 .tq{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:14px 0;font-size:14px}.tq .k{color:var(--mute)}
 .buyrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:14px}.buyrow input{width:110px}
+.hbtns{display:flex;gap:8px;flex-wrap:wrap;margin-left:auto}
+.buyform{display:grid;gap:12px;margin-top:12px}.buyform label{display:grid;gap:5px;font-size:12.5px;color:var(--mute)}.buyform input{width:100%}
+.buyform .chips{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.pos .acts .buymore{color:var(--up)}
 .sig{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;padding-top:8px;border-top:1px dashed var(--line)}
 @media (max-width:820px){.pos{grid-template-columns:repeat(2,minmax(0,1fr))}.tok,.pos .st{grid-column:1/-1}.acts{grid-column:1/-1;justify-content:stretch}.acts .sell{flex:1}}
 .pos .st .pill{margin:0}.pos .pnlv{font-size:16px}.pos .pnlv small{font-size:12px;font-weight:500;margin-left:4px;opacity:.85}
@@ -193,7 +196,7 @@ details{margin-top:10px}summary{cursor:pointer;color:var(--accent);font-size:13p
     <div class="card kpi"><div class="k">Need attention</div><div class="v num" id="k-hot">—</div><div class="s" id="k-hots">sell signals</div></div>
   </div>
   <div class="layout">
-    <div class="card"><div class="head"><h2>Positions</h2><span id="posinfo" class="mute" style="font-size:12px"></span><button class="btn ghost sm hidden" id="closeempty" style="margin-left:auto" title="Each sold-out token leaves an empty account holding ~0.002 SOL of rent; closing it gives the SOL back"></button><button class="btn sell sm hidden" id="sellall">Sell all</button></div>
+    <div class="card"><div class="head"><h2>Positions</h2><span id="posinfo" class="mute" style="font-size:12px"></span><span class="hbtns"><button class="btn primary sm hidden" id="buynew">Buy a token</button><button class="btn ghost sm hidden" id="closeempty" title="Each sold-out token leaves an empty account holding ~0.002 SOL of rent; closing it gives the SOL back"></button><button class="btn sell sm hidden" id="sellall">Sell all</button></span></div>
       <div class="faint" style="font-size:12px;margin-top:-6px" id="posnote"></div>
       <div id="pos"></div></div>
     <div class="card side"><div class="head"><h2>Alerts</h2><span class="mute" id="acount" style="font-size:12px"></span></div>
@@ -287,7 +290,8 @@ const sellBtns = (mint) => me.links.map((l, i) => ext(l.url.replace("{mint}", mi
 const canTrade = (wallet) => me.trade.wallet && me.trade.enabled && (!wallet || wallet === me.trade.wallet);
 const sellNow = (mint, label) => '<button class="btn sell" data-sell="' + esc(mint) + '" data-pct="100">' + (label || "Sell 100%") + "</button>" +
   '<button class="btn sm" data-sell="' + esc(mint) + '" data-pct="50">50%</button><button class="btn sm" data-sell="' + esc(mint) + '" data-pct="25">25%</button>';
-const sellPos = (mint) => '<button class="btn sell" data-sell="' + esc(mint) + '" data-pct="100">Sell</button><button class="btn sm" data-sell="' + esc(mint) + '" data-pct="50" title="Sell half">½</button>';
+const sellPos = (mint, symbol) => '<button class="btn sell" data-sell="' + esc(mint) + '" data-pct="100">Sell</button><button class="btn sm" data-sell="' + esc(mint) + '" data-pct="50" title="Sell half">½</button>' +
+  '<button class="btn sm buymore" data-buyask="' + esc(mint) + '" data-sym="' + esc(symbol || "") + '" title="Buy more">Buy</button>';
 const buyRow = (mint) => canTrade() ? '<div class="buyrow"><input class="buyamt" type="number" min="0.001" step="0.01" value="' + Math.min(0.05, me.trade.maxBuySol) + '"> <span class="mute">SOL</span><button class="btn primary" data-buy="' + esc(mint) + '">Buy</button>' + sellNow(mint, "Sell all") + "</div>" : "";
 const pills = (sigs) => sigs.map((s) => '<span class="pill ' + s.level + '">' + esc(s.text) + "</span>").join("");
 // token avatar: initials on a color from the mint
@@ -316,6 +320,10 @@ document.addEventListener("click", (e) => {
   const bw = e.target.closest("[data-big]"); if (bw) { $("#dlgt").textContent = "Big wallets in this token"; $("#dlg").showModal(); bigWallets(bw.dataset.big); return; }
   const dy = e.target.closest("[data-day]"); if (dy) { histDay = dy.dataset.day && dy.dataset.day !== histDay ? dy.dataset.day : null; renderHistory(); return; }
   const cm = e.target.closest("[data-cal]"); if (cm) { const n = new Date(), m = calMonth || new Date(n.getFullYear(), n.getMonth(), 1); calMonth = new Date(m.getFullYear(), m.getMonth() + +cm.dataset.cal, 1); renderHistory(); return; }
+  if (e.target.closest("#buynew")) { buyDialog("", ""); return; }
+  const ba = e.target.closest("[data-buyask]"); if (ba) { buyDialog(ba.dataset.buyask, ba.dataset.sym); return; }
+  const am = e.target.closest("[data-amt]"); if (am) { $("#b-amt").value = am.dataset.amt; return; }
+  if (e.target.closest("[data-buyquote]")) { buyQuote(); return; }
   const sb = e.target.closest("[data-sell]"); if (sb) { openTrade("sell", sb.dataset.sell, +sb.dataset.pct); return; }
   const bb = e.target.closest("[data-buy]"); if (bb) { openTrade("buy", bb.dataset.buy, +bb.parentNode.querySelector(".buyamt").value); return; }
   const ok = e.target.closest("[data-confirm]"); if (ok) { runTrade(ok); return; }
@@ -477,6 +485,7 @@ async function positions() {
   const live = d.positions.filter((p) => p.valueSol >= 0.001);
   sellable = live.filter((p) => canTrade(p.wallet));
   $("#sellall").classList.toggle("hidden", !sellable.length || !!sellingAll);
+  $("#buynew").classList.toggle("hidden", !canTrade());
   // empty token accounts of the trading wallet: rent the user can take back
   const tw = d.wallets.find((w) => canTrade(w.wallet));
   emptyAcc = tw && tw.empty && tw.empty.n ? tw.empty : { n: 0, sol: 0 };
@@ -499,7 +508,7 @@ async function positions() {
   $("#k-n").textContent = d.wallets.length ? live.length : "—";
   $("#k-ns").textContent = dust.length ? "+ " + dust.length + " dust" : d.wallets.length + " wallet" + (d.wallets.length === 1 ? "" : "s");
   $("#k-hot").innerHTML = d.wallets.length ? '<span class="' + (hot ? "down" : "up") + '">' + hot + "</span>" : "—";
-  $("#posinfo").innerHTML = (oldest ? "balances " + ago(oldest) + " ago" : d.wallets.length ? "loading balances…" : "") + (errs.length ? ' · <span class="down">' + esc(errs.join("; ")) + "</span>" : "");
+  $("#posinfo").innerHTML = (oldest ? (Date.now() - oldest > 60_000 ? '<span class="down">balances ' + ago(oldest) + " old: tokens you sold may still show</span>" : "balances " + ago(oldest) + " ago") :d.wallets.length ? "loading balances…" : "") + (errs.length ? ' · <span class="down">' + esc(errs.join("; ")) + "</span>" : "");
   $("#histat").textContent = d.historyAt ? "updated " + ago(d.historyAt) + " ago" : "";
   if (d.wallets.length && d.historyVersion !== hist.v) loadHistory(d.historyVersion);
   if (!d.wallets.length) { $("#pos").innerHTML = '<div class="empty"><b>No wallets yet</b>Add your copy-trade wallet in <a href="#" data-go="settings">Settings</a>.</div>'; return; }
@@ -520,7 +529,7 @@ async function positions() {
       '<div class="m"><div class="k">Value</div><div class="v">' + sol(p.valueSol) + ' <span class="faint">SOL</span></div></div>' +
       '<div class="m"><div class="k">P&amp;L</div><div class="v pnlv">' + pnl + "</div></div>" +
       '<div class="st">' + posStatus(p) + "</div>" +
-      '<div class="acts">' + (canTrade(p.wallet) ? sellPos(p.mint) : ext(tokUrl(p.mint), "Sell on " + esc(me.links[0].label) + " ↗", "btn sell")) + "</div>" +
+      '<div class="acts">' + (canTrade(p.wallet) ? sellPos(p.mint, p.symbol) : ext(tokUrl(p.mint), "Sell on " + esc(me.links[0].label) + " ↗", "btn sell")) + "</div>" +
       fold("pos:" + p.mint, "Details", more) + "</div>";
   }).join("") + (dust.length ? '<div class="dust">' + dust.length + " dust / no price: " + dust.slice(0, 40).map((p) => ext(tokUrl(p.mint), esc(p.symbol), "")).join(", ") + (dust.length > 40 ? " …" : "") + "</div>" : "");
 }
@@ -902,6 +911,35 @@ $("#sellall").onclick = async () => {
   $("#dlgb").insertAdjacentHTML("beforeend", '<button class="btn" data-close style="width:100%">Done</button>');
   sellingAll = false; tick();
 };
+
+// buy from Positions: pick the token (or buy more of one held) and the amount, then the usual confirm step
+const BUY_AMTS = [0.01, 0.02, 0.05, 0.1];
+function lastBuyAmt() {
+  let v = null;
+  try { v = +localStorage.getItem("buyAmt"); } catch {}
+  return v > 0 && v <= me.trade.maxBuySol ? v : Math.min(0.01, me.trade.maxBuySol);
+}
+function buyDialog(mint, symbol) {
+  $("#dlgt").textContent = mint ? "Buy more " + (symbol || short(mint)) : "Buy a token";
+  if (!$("#dlg").open) $("#dlg").showModal();
+  const chips = BUY_AMTS.filter((a) => a <= me.trade.maxBuySol).map((a) => '<button class="btn sm ghost" data-amt="' + a + '">' + a + "</button>").join("");
+  $("#dlgb").innerHTML = '<div class="buyform">' +
+    (mint ? '<div class="mono faint" style="font-size:12px;overflow-wrap:anywhere">' + esc(mint) + '</div><input type="hidden" id="b-mint" value="' + esc(mint) + '">'
+      : '<label>Token address<input id="b-mint" placeholder="Paste the token mint" autocomplete="off" spellcheck="false"></label>') +
+    '<label>Amount (SOL)<input id="b-amt" type="number" min="0.001" step="0.01" max="' + me.trade.maxBuySol + '" value="' + lastBuyAmt() + '"></label>' +
+    '<div class="chips">' + chips + '<span class="faint" style="font-size:12px">max ' + me.trade.maxBuySol + " SOL per buy (Settings)</span></div>" +
+    '<div id="b-err" class="down" style="font-size:13px"></div>' +
+    '<div style="display:flex;gap:8px"><button class="btn primary" data-buyquote style="flex:1">Get price</button><button class="btn" data-close>Cancel</button></div></div>';
+  $("#dlgb").querySelectorAll("input").forEach((i) => (i.onkeydown = (e) => { if (e.key === "Enter") buyQuote(); }));
+  (mint ? $("#b-amt") : $("#b-mint")).focus();
+}
+function buyQuote() {
+  const mint = $("#b-mint").value.trim(), amt = +$("#b-amt").value;
+  const err = !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint) ? "That is not a token address." : !(amt > 0) ? "Enter an amount." : amt > me.trade.maxBuySol ? "More than your max per buy (" + me.trade.maxBuySol + " SOL). Change it in Settings." : "";
+  if (err) { $("#b-err").textContent = err; return; }
+  try { localStorage.setItem("buyAmt", String(amt)); } catch {}
+  openTrade("buy", mint, amt);
+}
 
 // step 1: a fresh quote to confirm; step 2: the server quotes again, signs and sends
 let pending = null;
