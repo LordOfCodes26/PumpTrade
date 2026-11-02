@@ -75,7 +75,8 @@ async function main(): Promise<void> {
       if (tgToken) void tgCall(tgToken, "sendMessage", { chat_id: chatId, text: html, parse_mode: "HTML" }).catch((e) => log.warn(`web: telegram failed: ${e.message}`));
     },
     (mints) => {
-      const want = new Set([...mints].map((m) => poolForMint(m)));
+      // the token itself (its bonding-curve trades mention it; the public stream drops about half) and its pool
+      const want = new Set([...mints].flatMap((m) => [m, poolForMint(m)]));
       for (const m of mints) poolMint.set(poolForMint(m), m);
       for (const p of want) if (!heldPools.has(p)) mentions.add(p), heldPools.add(p);
       for (const p of heldPools) if (!want.has(p)) mentions.remove(p), heldPools.delete(p);
