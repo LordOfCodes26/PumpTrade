@@ -457,11 +457,20 @@ export class Trader {
   }
 
   private async rpc(method: string, params: unknown[]): Promise<any> {
-    const res = await fetch(this.httpUrl, {
-      method: "POST", headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(10_000),
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    // the site's chain sync shares this RPC key and can use up its rate limit: a trade waits briefly and tries again
+    let res: Response | null = null;
+    for (const wait of [0, 200, 400, 800]) {
+      if (wait) await new Promise((r) => setTimeout(r, wait));
+      res = await fetch(this.httpUrl, {
+        method: "POST", headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(10_000),
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      });
+      if (res.status !== 429) break;
+    }
+    if (res!.status === 429) throw new Error("The RPC is rate-limiting requests right now (too many requests); try again in a moment");
+    const j: any = await res!.json().catch(() => {
+      throw new Error(`RPC answered ${res!.status} without data`);
     });
-    const j: any = await res.json();
     if (j.error) throw new Error(`RPC: ${j.error.message}`);
     return j.result;
   }

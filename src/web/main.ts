@@ -86,14 +86,19 @@ async function main(): Promise<void> {
   trader.onBought = (user, wallet, mint, tokens) => engine.markHeld(user, wallet, mint, tokens);
   trader.onTraded = (wallet) => engine.ownTraded(wallet);
   // automatic sells: a copied wallet sold a token the user holds, so sell the same part of the user's bag
+  const soldAll = new Map<string, number>(); // user + mint → when an automatic sell of the whole bag was sent
   engine.onCopiedSell = (user, mint, tr, share) => {
     if (!trader.followsSells(user)) return;
+    // two copied wallets selling the same token at once would send two whole-bag sells; the second fails on chain
+    if (Date.now() - (soldAll.get(`${user} ${mint}`) ?? 0) < 60_000) return;
     const lead = `copied wallet ${tr.user.slice(0, 4)}… sold ${share !== null ? `${Math.round(share * 100)}% of its bag` : `${tr.sol.toFixed(2)} SOL`}`;
     if (share !== null && share < 0.1) return engine.notify(user, "warn", mint, `not following a small sell (${lead}); a sell this small costs more in fees than it saves`, "follow-small", 10 * 60_000);
     const pct = share === null || share >= 0.9 ? 100 : Math.round(share * 100); // its whole bag or unknown: sell all
+    if (pct === 100) soldAll.set(`${user} ${mint}`, Date.now());
     void (async () => {
       for (let i = 0; i < 10 && trader.isBusy(user); i++) await new Promise((r) => setTimeout(r, 500)); // another trade is being sent
       const x = await trader.trade(user, "sell", mint, pct).catch((e: Error) => ({ ok: false, error: e.message, signature: null }) as TradeResult);
+      if (!x.signature) soldAll.delete(`${user} ${mint}`); // nothing sent: a later copied sell may try again
       if (x.ok) engine.notify(user, "ok", mint, `auto-sold ${pct}% for ${x.sol} SOL (${lead}; sent in ${x.sendMs} ms via ${x.route})`);
       else if (x.signature) engine.notify(user, "high", mint, `auto-sell not confirmed: ${x.error} (tx ${x.signature.slice(0, 8)}…). Check the token and sell by hand if needed.`);
       else engine.notify(user, "high", mint, `auto-sell failed: ${x.error} (${lead}). Sell by hand if you want out.`);
