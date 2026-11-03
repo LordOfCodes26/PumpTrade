@@ -1,0 +1,23 @@
+# systemd unit for the sniper paper test: the sniper strategy alone, apart from the main bot.
+# Its settings are in data/sniper/.env, trades in data/sniper/data/trades_sniper.csv, log in data/sniper/bot.log.
+# Install: sudo cp deploy/pumpbot-sniper.service /etc/systemd/system/ && sudo systemctl daemon-reload
+#          && sudo systemctl start pumpbot-sniper
+# Stop: systemctl stop pumpbot-sniper
+[Unit]
+Description=PumpBot sniper paper test
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/PumpBot/data/sniper
+ExecStart=/usr/bin/node --require /root/PumpBot/node_modules/tsx/dist/preflight.cjs --import file:///root/PumpBot/node_modules/tsx/dist/loader.mjs /root/PumpBot/src/main.ts
+Restart=always
+RestartSec=10
+KillSignal=SIGTERM
+TimeoutStopSec=30
+StandardOutput=append:/root/PumpBot/data/sniper/bot.log
+StandardError=append:/root/PumpBot/data/sniper/bot.log
+
+[Install]
+WantedBy=multi-user.target

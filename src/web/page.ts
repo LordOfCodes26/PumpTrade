@@ -118,6 +118,7 @@ tbody tr:hover td{background:var(--card2)}td.r,th.r{text-align:right}
 .side-b{background:var(--up-bg);color:var(--up)}.side-s{background:var(--down-bg);color:var(--down)}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
 .stat{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:10px 12px}.stat .k{font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.5px;font-weight:600}.stat .v{font-weight:650;font-variant-numeric:tabular-nums;margin-top:2px}
+.cl{margin:-4px 0 12px}.cl .pill{cursor:help}
 .verdict{display:flex;gap:12px;align-items:center;padding:12px 14px;border-radius:12px;margin:12px 0;font-weight:600}
 .verdict.high{background:var(--down-bg);color:var(--down)}.verdict.warn{background:var(--warn-bg);color:var(--warn)}.verdict.ok{background:var(--up-bg);color:var(--up)}
 .search{display:flex;gap:8px}.search input{height:44px;font-size:15px}.search .btn{height:44px;padding:0 20px}
@@ -245,13 +246,18 @@ details{margin-top:10px}summary{cursor:pointer;color:var(--accent);font-size:13p
   <div class="form" style="margin-top:14px"><div class="pair">
     <label>SOL per buy <span>Each auto-buy</span><input id="a-sol" type="number" min="0.001" step="0.001"></label>
     <label>Daily limit (SOL) <span>No more auto-buys after this</span><input id="a-cap" type="number" min="0.01" step="0.01"></label></div>
-    <label class="chk"><input type="checkbox" id="a-risk"> Skip risky tokens <span>(dev sold out, dumping, high dump risk)</span></label></div></div>
+    <label class="chk"><input type="checkbox" id="a-risk"> Skip risky tokens <span>(dev sold out, dumping, high dump risk)</span></label>
+    <label class="chk"><input type="checkbox" id="a-cl"> Skip coins that fail the checklist <span>(dev sold out, bundle still holding &gt;5%, a wallet over 20%, dump risk 25%+)</span></label>
+    <label>Min holders <span>Skip coins with fewer holders seen; 0 = off. On past copy trades 10 skipped 2 of 3 buys and cut the loss from −11% to −2.5%, but did not make it profitable</span><input id="a-hold" type="number" min="0" max="1000" step="1"></label></div></div>
 <div class="card"><div class="head"><h2>Wallets</h2></div><div class="form">
   <label>My wallets <span>Public addresses, one per line</span><textarea id="s-w" rows="2" spellcheck="false"></textarea></label>
   <label>Wallets I copy <span>One per line</span><textarea id="s-c" rows="2" spellcheck="false"></textarea></label></div></div>
 <div class="card"><div class="head"><h2>Trading wallet</h2><span style="display:flex;gap:10px;align-items:center"><span id="k-st" class="pill"></span><label class="switch" title="Turn trading on or off"><input type="checkbox" id="k-on"><i></i></label></span></div><div class="form">
   <label>Private key <span>Must belong to one of “My wallets”. Kept on the server, never shown again. Keep only trading money in this wallet.</span>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><input id="s-k" type="password" autocomplete="off" spellcheck="false" style="max-width:420px;font-weight:400"><button type="button" id="k-rm" class="btn ghost sm hidden">Remove key</button></div></label>
+  <label>Extra buy wallets <span>Optional. More private keys, one per line, each one of “My wallets”. “Buy from all wallets” in the buy window then buys with all of them at once.</span>
+    <textarea id="s-xk" rows="2" autocomplete="off" spellcheck="false" style="max-width:420px;font-weight:400;-webkit-text-security:disc"></textarea>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span id="xk-list" class="mute" style="font-size:12px"></span><button type="button" id="xk-rm" class="btn ghost sm hidden">Remove extra wallets</button></div></label>
   <label>Max SOL per trade <span>Bigger buys are refused</span><input id="s-mb" type="number" min="0.001" max="10" step="0.001" style="max-width:160px"></label></div></div>
 <div class="card"><div class="head"><h2>Telegram alerts</h2></div><div class="form">
   <label>Chat id <span>Optional. Get the number from @userinfobot, then press Start in the PumpBot bot.</span><input id="s-t" inputmode="numeric" style="max-width:260px"></label></div></div>
@@ -831,6 +837,14 @@ function drawFeed(box, feed) {
     '<tr><td class="faint">' + ago(x.t) + '</td><td class="' + (x.buy ? "up" : "down") + '">' + (x.buy ? "buy" : "sell") + '</td><td class="r">' + sol(x.sol, 2) + '</td><td class="r mute">' + usd(x.mcap) + '</td><td><span class="mono">' + short(x.wallet) + "</span>" + tagsHtml(x.tags) + "</td></tr>").join("") + "</tbody></table>";
 }
 
+// red / green "safe to buy?" list (src/checklist.ts); grey = not known
+function checklistBox(list) {
+  if (!list || !list.length) return "";
+  const bad = list.filter((c) => c.ok === false).length;
+  return '<div class="cl"><span class="mute" style="font-size:12px;margin-right:6px">Checklist ' + (bad ? '<b class="down">' + bad + " failed</b>" : '<b class="up">passed</b>') + "</span>" +
+    list.map((c) => '<span class="pill ' + (c.ok === true ? "ok" : c.ok === false ? "high" : "") + '" title="' + esc(c.detail) + '">' + (c.ok === null ? "? " : "") + esc(c.label) + "</span>").join("") +
+    '<div class="faint" style="font-size:11.5px;margin-top:2px">Avoids bad coins only: in our tests no check picks winners. Hover a pill for details.</div></div>';
+}
 async function check(mint, el = $("#chk")) {
   el.innerHTML = '<div class="empty">Checking…</div>';
   const d = await api("/api/token?mint=" + encodeURIComponent(mint));
@@ -844,7 +858,7 @@ async function check(mint, el = $("#chk")) {
   const verdict = lv === "hot" ? '<div class="verdict high">⚠ High risk: ' + esc(d.signals.filter((x) => x.level === "high").map((x) => x.text).join(", ")) + "</div>"
     : lv ? '<div class="verdict warn">Caution: ' + esc(d.signals.map((x) => x.text).join(", ")) + "</div>" : '<div class="verdict ok">✓ No warning signs right now</div>';
   const st = (k, v) => '<div class="stat"><div class="k">' + k + '</div><div class="v">' + v + "</div></div>";
-  el.innerHTML = title + verdict +
+  el.innerHTML = title + verdict + checklistBox(d.checklist) +
     '<div class="stats">' + st("Market cap", usd(s.mcap)) + st("High", usd(s.ath)) + st("Curve", s.migrated ? "migrated" : Math.round(s.progress * 100) + "%") +
     st("5m / 1h", (s.change5m == null ? "—" : '<span class="' + cls(s.change5m) + '">' + sgn(s.change5m * 100, 0) + "%</span>") + " / " + (s.change1h == null ? "—" : '<span class="' + cls(s.change1h) + '">' + sgn(s.change1h * 100, 0) + "%</span>")) +
     st("Buy / sell 5m", '<span class="up">' + sol(s.buy5m, 1) + '</span> / <span class="down">' + sol(s.sell5m, 1) + "</span>") + st("Net 60s", '<span class="' + cls(s.net60s) + '">' + sgn(s.net60s, 2) + " SOL</span>") +
@@ -867,7 +881,8 @@ async function bot() {
       '<div class="num" style="font-size:22px;font-weight:700;margin-top:6px">' + sol(b.equity) + ' <span class="faint" style="font-size:13px">SOL</span></div>' +
       '<div class="num ' + cls(pnl) + '" style="font-size:13px;font-weight:600">' + sgn(pnl) + " (" + sgn((pnl / b.start) * 100, 0) + '%)</div>' +
       '<div class="bar2"><i style="width:' + pct + "%;background:" + (pnl >= 0 ? "var(--up)" : "var(--down)") + '"></i></div>' +
-      '<div class="mute" style="font-size:12px;margin-top:8px">' + b.stats.n + " trades · " + (b.stats.n ? Math.round(b.stats.winRate) + "% win" : "no trades") + "</div></div>";
+      '<div class="mute" style="font-size:12px;margin-top:8px">' + b.stats.n + " trades · " + (b.stats.n ? Math.round(b.stats.winRate) + "% win" : "no trades") + "</div>" +
+      (b.skips ? '<div class="faint" style="font-size:12px;margin-top:4px">' + b.launches + " launches · skipped: " + (Object.entries(b.skips).sort((x, y) => y[1] - x[1]).map(([k, n]) => esc(k) + " " + n).join(", ") || "none") + "</div>" : "") + "</div>";
   }).join("");
   const pos = d.positions.map((p) => "<tr><td>" + esc(p.strategy) + "</td><td><b>" + esc(p.symbol) + '</b></td><td class="r">' + sol(p.costSol) + '</td><td class="r">' + sol(p.valueSol) + '</td><td class="r ' + cls(p.pct) + '">' + sgn(p.pct, 0) + '%</td><td class="r mute">' + dur(p.holdSec) + "</td></tr>").join("");
   const tr = d.trades.map((t) => "<tr><td class=mute>" + ago(t.closedAt) + "</td><td>" + esc(t.strategy) + "</td><td><b>" + esc(t.symbol) + '</b></td><td class="r ' + cls(t.pnlSol) + '">' + sgn(t.pnlSol) + '</td><td class="r ' + cls(t.pnlPct) + '">' + sgn(t.pnlPct, 0) + '%</td><td class="mute">' + esc(t.exit) + "</td></tr>").join("");
@@ -919,6 +934,16 @@ function lastBuyAmt() {
   try { v = +localStorage.getItem("buyAmt"); } catch {}
   return v > 0 && v <= me.trade.maxBuySol ? v : Math.min(0.01, me.trade.maxBuySol);
 }
+const extraWallets = () => me.trade.extraWallets || [];
+function lastMulti(side) {
+  try { return localStorage.getItem(side === "sell" ? "sellMulti" : "buyMulti") === "1"; } catch { return false; }
+}
+// sell window: sell from every wallet that holds the token, or only from the trading wallet
+const sellMultiBox = (on) => extraWallets().length ? '<label class="chk" style="margin-top:12px"><input type="checkbox" id="t-multi"' + (on ? " checked" : "") + "> Sell from all my wallets that hold it (" + (1 + extraWallets().length) + " saved)</label>" : "";
+function bindSellMulti(mint, amount) {
+  const box = $("#t-multi");
+  if (box) box.onchange = () => { try { localStorage.setItem("sellMulti", box.checked ? "1" : "0"); } catch {} openTrade("sell", mint, amount, box.checked); };
+}
 function buyDialog(mint, symbol) {
   $("#dlgt").textContent = mint ? "Buy more " + (symbol || short(mint)) : "Buy a token";
   if (!$("#dlg").open) $("#dlg").showModal();
@@ -928,6 +953,7 @@ function buyDialog(mint, symbol) {
       : '<label>Token address<input id="b-mint" placeholder="Paste the token mint" autocomplete="off" spellcheck="false"></label>') +
     '<label>Amount (SOL)<input id="b-amt" type="number" min="0.001" step="0.01" max="' + me.trade.maxBuySol + '" value="' + lastBuyAmt() + '"></label>' +
     '<div class="chips">' + chips + '<span class="faint" style="font-size:12px">max ' + me.trade.maxBuySol + " SOL per buy (Settings)</span></div>" +
+    (extraWallets().length ? '<label class="chk"><input type="checkbox" id="b-multi"' + (lastMulti("buy") ? " checked" : "") + "> Buy from all " + (1 + extraWallets().length) + ' wallets <span class="faint">(the amount is per wallet)</span></label>' : "") +
     '<div id="b-err" class="down" style="font-size:13px"></div>' +
     '<div style="display:flex;gap:8px"><button class="btn primary" data-buyquote style="flex:1">Get price</button><button class="btn" data-close>Cancel</button></div></div>';
   $("#dlgb").querySelectorAll("input").forEach((i) => (i.onkeydown = (e) => { if (e.key === "Enter") buyQuote(); }));
@@ -937,35 +963,60 @@ function buyQuote() {
   const mint = $("#b-mint").value.trim(), amt = +$("#b-amt").value;
   const err = !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint) ? "That is not a token address." : !(amt > 0) ? "Enter an amount." : amt > me.trade.maxBuySol ? "More than your max per buy (" + me.trade.maxBuySol + " SOL). Change it in Settings." : "";
   if (err) { $("#b-err").textContent = err; return; }
-  try { localStorage.setItem("buyAmt", String(amt)); } catch {}
-  openTrade("buy", mint, amt);
+  const multi = !!$("#b-multi")?.checked;
+  try { localStorage.setItem("buyAmt", String(amt)); localStorage.setItem("buyMulti", multi ? "1" : "0"); } catch {}
+  openTrade("buy", mint, amt, multi);
 }
 
 // step 1: a fresh quote to confirm; step 2: the server quotes again, signs and sends
 let pending = null;
-async function openTrade(side, mint, amount) {
-  pending = { side, mint, amount };
+async function openTrade(side, mint, amount, multi) {
+  if (side === "sell" && multi === undefined) multi = extraWallets().length > 0 && lastMulti("sell");
+  multi = !!multi && extraWallets().length > 0;
+  pending = { side, mint, amount, multi };
+  const n = multi ? 1 + extraWallets().length : 1;
   $("#dlgt").textContent = side === "buy" ? "Confirm buy" : "Confirm sell";
   if (!$("#dlg").open) $("#dlg").showModal();
   const el = $("#dlgb");
+  if (side === "sell" && multi) {
+    // the wallets hold different amounts: no single price to show; each wallet's sell is priced when sent
+    el.innerHTML = '<div class="mono faint" style="margin-top:12px;font-size:12px;overflow-wrap:anywhere">' + esc(mint) + "</div>" +
+      '<div class="tq"><div class="k">You sell</div><div><b>' + amount + "%</b> from each wallet that holds it</div>" + '<div class="k">Slippage</div><div>' + me.trade.slippagePct + "%</div></div>" +
+      sellMultiBox(true) +
+      '<div style="display:flex;gap:8px;margin-top:14px"><button class="btn sell" data-confirm style="flex:1">Sell now</button><button class="btn" data-close>Cancel</button></div>';
+    bindSellMulti(mint, amount);
+    return;
+  }
   el.innerHTML = '<div class="empty">Getting a price…</div>';
   const q = await api("/api/quote", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(pending) });
-  if (q.error) { el.innerHTML = '<div class="verdict high" style="margin-top:14px">' + esc(q.error) + "</div>"; return; }
+  if (q.error) { el.innerHTML = '<div class="verdict high" style="margin-top:14px">' + esc(q.error) + "</div>" + (side === "sell" ? sellMultiBox(false) : ""); bindSellMulti(mint, amount); return; }
   const tok = (raw) => fmtK(Number(raw) / 1e6);
   const row = (k, v) => '<div class="k">' + k + "</div><div>" + v + "</div>";
-  const what = side === "buy" ? row("You pay", "<b>" + sol(Number(q.inAmount) / 1e9, 4) + " SOL</b> " + solUsd(Number(q.inAmount) / 1e9)) + row("You get", "~" + tok(q.outAmount) + " tokens (at least " + tok(q.minOut) + ")")
+  const what = side === "buy" ? row(n > 1 ? "Each wallet pays" : "You pay", "<b>" + sol(Number(q.inAmount) / 1e9, 4) + " SOL</b> " + solUsd(Number(q.inAmount) / 1e9)) + row("You get", "~" + tok(q.outAmount) + " tokens (at least " + tok(q.minOut) + ")")
     : row("You sell", "<b>" + amount + "%</b> · " + tok(q.inAmount) + " tokens") + row("You get", "<b>~" + sol(Number(q.outAmount) / 1e9, 4) + " SOL</b> " + solUsd(Number(q.outAmount) / 1e9) + " (at least " + sol(Number(q.minOut) / 1e9, 4) + ")");
   el.innerHTML = '<div class="mono faint" style="margin-top:12px;font-size:12px;overflow-wrap:anywhere">' + esc(mint) + "</div>" +
     '<div class="tq">' + what + row("Price impact", (q.impactPct >= 5 ? '<span class="down">' : "<span>") + q.impactPct.toFixed(1) + "%</span>") + row("Route", esc(q.route || "—")) +
-    row("Slippage", me.trade.slippagePct + "%") + row("Wallet", short(me.trade.wallet)) + "</div>" +
-    '<div class="faint" style="font-size:12px">The price is checked again when you confirm. Network fee up to ~0.001 SOL.</div>' +
+    row("Slippage", me.trade.slippagePct + "%") + (n > 1 ? row("Wallets", n + " × " + amount + " SOL = <b>" + sol(n * amount, 4) + " SOL</b>") : row("Wallet", short(me.trade.wallet))) + "</div>" +
+    (side === "buy" ? '<div data-cl></div>' : "") +
+    '<div class="faint" style="font-size:12px">The price is checked again when you confirm. Network fee up to ~0.001 SOL.</div>' + (side === "sell" ? sellMultiBox(false) : "") +
     '<div style="display:flex;gap:8px;margin-top:14px"><button class="btn ' + (side === "buy" ? "primary" : "sell") + '" data-confirm style="flex:1">' + (side === "buy" ? "Buy now" : "Sell now") + '</button><button class="btn" data-close>Cancel</button></div>';
+  if (side === "sell") bindSellMulti(mint, amount);
+  if (side === "buy") api("/api/token?mint=" + encodeURIComponent(mint)).then((d) => { const box = $("#dlgb [data-cl]"); if (box && d.checklist) box.innerHTML = checklistBox(d.checklist); }).catch(() => {});
 }
 async function runTrade(btn) {
   if (!pending) return;
   btn.disabled = true; btn.textContent = "Sending…";
   const p = pending; pending = null;
   const r = await api("/api/trade", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(p) }).catch((e) => ({ error: e.message }));
+  if (r.results) {
+    const ok = r.results.filter((x) => x.ok).length;
+    $("#dlgb").innerHTML = '<div class="verdict ' + (ok === r.results.length ? "ok" : ok ? "warn" : "high") + '" style="margin-top:14px">' + (p.side === "buy" ? "Bought with " : "Sold from ") + ok + " of " + r.results.length + " wallets.</div>" +
+      '<div class="tq">' + r.results.map((x) => '<div class="k mono">' + short(x.wallet) + "</div><div>" + (x.ok ? "✓ " + sol(x.sol, 4) + " SOL" : '<span class="down">' + esc(x.error || "failed") + "</span>") +
+        (x.signature ? ' <a target="_blank" rel="noopener noreferrer" href="https://solscan.io/tx/' + esc(x.signature) + '">↗</a>' : "") + "</div>").join("") + "</div>";
+    toast({ level: ok ? "ok" : "high", symbol: p.side === "buy" ? "Buy" : "Sell", text: ok + " of " + r.results.length + " wallets confirmed" });
+    tick();
+    return;
+  }
   const link = r.signature ? ' <a target="_blank" rel="noopener noreferrer" href="https://solscan.io/tx/' + esc(r.signature) + '">View on Solscan ↗</a>' : "";
   $("#dlgb").innerHTML = r.ok
     ? '<div class="verdict ok" style="margin-top:14px">✓ ' + (p.side === "buy" ? "Bought for " + sol(r.sol, 4) + " SOL" : "Sold for ~" + sol(r.sol, 4) + " SOL") + "." + link + "</div>"
@@ -985,6 +1036,10 @@ function fillSettings() {
   $("#s-k").value = "";
   $("#s-k").placeholder = me.trade.wallet ? "Key for " + short(me.trade.wallet) + " saved. Paste a new one to replace it" : "Paste the private key";
   $("#k-rm").classList.toggle("hidden", !me.trade.wallet);
+  $("#s-xk").value = "";
+  $("#s-xk").placeholder = extraWallets().length ? "Paste keys to replace the saved ones" : "Paste private keys, one per line";
+  $("#xk-list").textContent = extraWallets().length ? extraWallets().length + " saved: " + extraWallets().map(short).join(", ") : "";
+  $("#xk-rm").classList.toggle("hidden", !extraWallets().length);
   const on = !!me.trade.wallet && me.trade.enabled;
   $("#k-st").className = "pill " + (on ? "ok" : me.trade.wallet ? "warn" : "");
   $("#k-st").textContent = on ? "on · " + short(me.trade.wallet) : me.trade.wallet ? "off · key saved" : "off · no key";
@@ -1004,6 +1059,8 @@ function fillSettings() {
   $("#a-sol").value = me.trade.autoSol;
   $("#a-cap").value = me.trade.dailyCapSol;
   $("#a-risk").checked = me.trade.skipRisky;
+  $("#a-cl").checked = me.trade.checklist;
+  $("#a-hold").value = me.trade.minHolders;
   $("#a-today").textContent = "Today: " + me.trade.today.buys + " buy" + (me.trade.today.buys === 1 ? "" : "s") + " · " + sol(me.trade.today.spent) + " of " + me.trade.dailyCapSol + " SOL";
   $("#s-sl").value = me.trade.slippagePct;
   $("#s-tip").value = String(me.trade.senderTip || 0);
@@ -1011,8 +1068,8 @@ function fillSettings() {
 }
 async function saveSettings(extra) {
   $("#setmsg").innerHTML = '<span class="mute">Saving…</span>';
-  const r = await api("/api/settings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Object.assign({ wallets: $("#s-w").value, copied: $("#s-c").value, tgChatId: $("#s-t").value, gmgnKey: $("#s-g").value, tradeKey: $("#s-k").value, maxBuySol: +$("#s-mb").value, slippagePct: +$("#s-sl").value, senderTip: +$("#s-tip").value,
-    autoSol: +$("#a-sol").value, dailyCapSol: +$("#a-cap").value, skipRisky: $("#a-risk").checked, followSells: $("#a-follow").checked }, extra)) });
+  const r = await api("/api/settings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Object.assign({ wallets: $("#s-w").value, copied: $("#s-c").value, tgChatId: $("#s-t").value, gmgnKey: $("#s-g").value, tradeKey: $("#s-k").value, tradeExtraKeys: $("#s-xk").value, maxBuySol: +$("#s-mb").value, slippagePct: +$("#s-sl").value, senderTip: +$("#s-tip").value,
+    autoSol: +$("#a-sol").value, dailyCapSol: +$("#a-cap").value, skipRisky: $("#a-risk").checked, checklist: $("#a-cl").checked, minHolders: +$("#a-hold").value, followSells: $("#a-follow").checked }, extra)) });
   if (r.error) {
     $("#setmsg").innerHTML = '<span class="pill high">' + esc(r.error) + "</span>";
     // nothing was saved: the switches go back to what is saved, and the wrong field gets the focus
@@ -1034,6 +1091,7 @@ $("#a-follow").onchange = () => {
   saveSettings({ followSells: $("#a-follow").checked });
 };
 $("#k-on").onchange = () => saveSettings({ tradeEnabled: $("#k-on").checked });
+$("#xk-rm").onclick = () => { if (confirm("Remove the extra buy wallets' keys from this site?")) saveSettings({ tradeExtraKeys: "", tradeExtraRemove: true }); };
 $("#k-rm").onclick = () => { if (confirm("Remove the trading key from this site? Trading turns off.")) saveSettings({ tradeKey: "", tradeRemove: true }); };
 $("#pwf").onsubmit = async (e) => {
   e.preventDefault();

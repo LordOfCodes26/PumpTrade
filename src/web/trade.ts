@@ -3,6 +3,8 @@
 // pump.fun curve are built here with the pump SDK (one RPC call, ~100 ms); everything else (sells,
 // migrated tokens) goes through Jupiter. Keys live only in data/web/trade.json (mode 0600) and never go to the browser.
 // Limits per user: max SOL per buy and slippage; one trade at a time per user.
+// Multi-wallet buy: extra wallets (keys stored like the main one) buy the same token at the same moment
+// as the trading wallet, each with the amount given; pump.fun curve tokens only.
 // Auto-buy (off by default): when a copied wallet buys, buy the same token once with a fixed amount,
 // up to a daily SOL cap, skipping tokens the check marks as high risk.
 import { getBuyV3TokenAmountFromQuoteAmount, getSellSolAmountFromTokenAmount, OnlinePumpSdk, PUMP_SDK, type FeeConfig, type Global } from "@pump-fun/pump-sdk";
@@ -11,6 +13,8 @@ import { ComputeBudgetProgram, Connection, Keypair, PublicKey, SystemProgram, Tr
 import BN from "bn.js";
 import bs58 from "bs58";
 import { appendFileSync, chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import type { Summary } from "../checker/tokens";
+import { autoSkipReason } from "../checklist";
 import { log } from "../log";
 
 const FILE = "data/web/trade.json";
@@ -39,9 +43,11 @@ export interface TradeConf {
   enabled?: boolean; // missing = on
   senderTip?: number; // SOL tip per pump.fun buy for Helius Sender; 0 or missing = off
   auto?: boolean; autoSol?: number; dailyCapSol?: number; skipRisky?: boolean; // auto-buy
+  checklist?: boolean; minHolders?: number; // auto-buy: skip coins failing src/checklist.ts (minHolders 0 = off)
   followSells?: boolean; // sell when a copied wallet sells
+  extraKeys?: string[]; // more wallets (base58 keys) that join a multi-wallet buy
 }
-export interface AutoChange { auto?: boolean; autoSol?: number; dailyCapSol?: number; skipRisky?: boolean; followSells?: boolean }
+export interface AutoChange { auto?: boolean; autoSol?: number; dailyCapSol?: number; skipRisky?: boolean; followSells?: boolean; checklist?: boolean; minHolders?: number }
 interface AutoState { day: string; spent: number; buys: number; mints: Record<string, number> } // mint -> when bought
 export interface Quote { side: "buy" | "sell"; mint: string; inAmount: string; outAmount: string; minOut: string; impactPct: number; route: string; tokens?: string; jup: any }
 export interface TradeResult {
@@ -50,7 +56,7 @@ export interface TradeResult {
 }
 
 export const DEFAULT_LIMITS = { maxBuySol: 0.1, slippagePct: 20 };
-export const DEFAULT_AUTO = { auto: false, autoSol: 0.02, dailyCapSol: 0.3, skipRisky: true, followSells: false };
+export const DEFAULT_AUTO = { auto: false, autoSol: 0.02, dailyCapSol: 0.3, skipRisky: true, followSells: false, checklist: false, minHolders: 0 };
 const today = () => new Date().toISOString().slice(0, 10);
 
 export class Trader {
@@ -102,9 +108,11 @@ export class Trader {
     const c = this.conf[user];
     const a = this.autoOf(user);
     const auto = { auto: c?.auto ?? DEFAULT_AUTO.auto, autoSol: c?.autoSol ?? DEFAULT_AUTO.autoSol, dailyCapSol: c?.dailyCapSol ?? DEFAULT_AUTO.dailyCapSol,
-      skipRisky: c?.skipRisky ?? DEFAULT_AUTO.skipRisky, followSells: c?.followSells ?? DEFAULT_AUTO.followSells, today: { spent: +a.spent.toFixed(4), buys: a.buys } };
-    return c ? { wallet: this.keypair(user)!.publicKey.toBase58(), enabled: c.enabled !== false, maxBuySol: c.maxBuySol, slippagePct: c.slippagePct, senderTip: c.senderTip ?? 0, ...auto }
-      : { wallet: null, enabled: false, ...DEFAULT_LIMITS, senderTip: 0, ...auto };
+      skipRisky: c?.skipRisky ?? DEFAULT_AUTO.skipRisky, followSells: c?.followSells ?? DEFAULT_AUTO.followSells,
+      checklist: c?.checklist ?? DEFAULT_AUTO.checklist, minHolders: c?.minHolders ?? DEFAULT_AUTO.minHolders, today: { spent: +a.spent.toFixed(4), buys: a.buys } };
+    const extraWallets = this.keypairs(user).slice(1).map((k) => k.publicKey.toBase58());
+    return c ? { wallet: this.keypair(user)!.publicKey.toBase58(), extraWallets, enabled: c.enabled !== false, maxBuySol: c.maxBuySol, slippagePct: c.slippagePct, senderTip: c.senderTip ?? 0, ...auto }
+      : { wallet: null, extraWallets, enabled: false, ...DEFAULT_LIMITS, senderTip: 0, ...auto };
   }
 
   /** Checks a pasted private key (base58, or a JSON byte array as Solana CLI keeps it); gives its address. */
@@ -118,17 +126,18 @@ export class Trader {
     }
   }
 
-  set(user: string, change: { key?: Keypair | null; maxBuySol?: number; slippagePct?: number; enabled?: boolean; senderTip?: number } & AutoChange): void {
+  set(user: string, change: { key?: Keypair | null; extraKeys?: Keypair[]; maxBuySol?: number; slippagePct?: number; enabled?: boolean; senderTip?: number } & AutoChange): void {
     if (change.key === null) delete this.conf[user];
     else {
       const c = this.conf[user] ?? (change.key ? { key: "", ...DEFAULT_LIMITS } : null);
       if (!c) return;
       if (change.key) c.key = bs58.encode(change.key.secretKey);
+      if (change.extraKeys) c.extraKeys = change.extraKeys.map((k) => bs58.encode(k.secretKey));
       if (change.maxBuySol !== undefined) c.maxBuySol = change.maxBuySol;
       if (change.slippagePct !== undefined) c.slippagePct = change.slippagePct;
       if (change.enabled !== undefined) c.enabled = change.enabled;
       if (change.senderTip !== undefined) c.senderTip = change.senderTip;
-      for (const k of ["auto", "autoSol", "dailyCapSol", "skipRisky", "followSells"] as const) if (change[k] !== undefined) (c as any)[k] = change[k];
+      for (const k of ["auto", "autoSol", "dailyCapSol", "skipRisky", "followSells", "checklist", "minHolders"] as const) if (change[k] !== undefined) (c as any)[k] = change[k];
       this.conf[user] = c;
     }
     writeFileSync(FILE, JSON.stringify(this.conf, null, 2), { mode: 0o600 });
@@ -164,9 +173,9 @@ export class Trader {
 
   /**
    * One automatic buy after a copied wallet bought. Gives why it was skipped (null: say nothing), or
-   * the trade result. `risk` is the check's high-risk reason, if any.
+   * the trade result. `risk` is the check's high-risk reason, if any; `sum` the token's summary, for the checklist.
    */
-  async autoBuy(user: string, mint: string, risk: string | null): Promise<{ skipped: string | null } | { result: TradeResult }> {
+  async autoBuy(user: string, mint: string, risk: string | null, sum: Summary | null = null): Promise<{ skipped: string | null } | { result: TradeResult }> {
     const c = this.conf[user];
     if (!c || !this.autoOn(user)) return { skipped: null };
     const a = this.autoOf(user);
@@ -175,6 +184,8 @@ export class Trader {
     const cap = c.dailyCapSol ?? DEFAULT_AUTO.dailyCapSol;
     if (a.spent + sol > cap + 1e-9) return { skipped: `daily cap reached (${a.spent.toFixed(2)} of ${cap} SOL spent today)` };
     if (risk && (c.skipRisky ?? true)) return { skipped: `high risk: ${risk}` };
+    const failed = sum && autoSkipReason(sum, { checklist: c.checklist ?? DEFAULT_AUTO.checklist, minHolders: c.minHolders ?? DEFAULT_AUTO.minHolders });
+    if (failed) return { skipped: failed };
     if (this.busy.has(user)) return { skipped: "another trade was being sent" };
     a.mints[mint] = Date.now(); // before the trade: a second copied buy of the same token must not buy again
     this.saveAuto();
@@ -281,10 +292,16 @@ export class Trader {
     return c ? Keypair.fromSecretKey(bs58.decode(c.key)) : null;
   }
 
-  /** Buy: `amount` is SOL to spend. Sell: `amount` is the percent of the wallet's tokens to sell. */
-  async quote(user: string, side: "buy" | "sell", mint: string, amount: number): Promise<Quote> {
+  /** The trading wallet first, then the extra wallets of a multi-wallet buy. */
+  private keypairs(user: string): Keypair[] {
     const c = this.conf[user];
-    const kp = this.keypair(user);
+    return c ? [c.key, ...(c.extraKeys ?? [])].map((k) => Keypair.fromSecretKey(bs58.decode(k))) : [];
+  }
+
+  /** Buy: `amount` is SOL to spend. Sell: `amount` is the percent of the wallet's tokens to sell. */
+  async quote(user: string, side: "buy" | "sell", mint: string, amount: number, kpArg?: Keypair): Promise<Quote> {
+    const c = this.conf[user];
+    const kp = kpArg ?? this.keypair(user);
     if (!c || !kp) throw new Error("Add your trading wallet's private key in Settings first");
     if (c.enabled === false) throw new Error("Trading is turned off (turn it on in Settings)");
     let inAmount: bigint, tokens: bigint | undefined;
@@ -315,15 +332,16 @@ export class Trader {
   }
 
   /** Quotes again (prices move), then signs and sends; waits up to ~60 s for confirmation. One trade
-   * per user is being built and sent at a time; confirmations can overlap. */
-  async trade(user: string, side: "buy" | "sell", mint: string, amount: number): Promise<TradeResult> {
-    if (this.busy.has(user)) throw new Error("A trade is already running");
-    this.busy.add(user);
+   * per user (per extra wallet: `kpArg`) is being built and sent at a time; confirmations can overlap. */
+  async trade(user: string, side: "buy" | "sell", mint: string, amount: number, kpArg?: Keypair): Promise<TradeResult> {
+    const lock = kpArg ? `${user}:${kpArg.publicKey.toBase58()}` : user;
+    if (this.busy.has(lock)) throw new Error("A trade is already running");
+    this.busy.add(lock);
     const out: TradeResult = { ok: false, signature: null, error: null, side, mint, sol: null, tokens: null };
     const t0 = Date.now();
+    const kp = kpArg ?? this.keypair(user);
     try {
       const c = this.conf[user];
-      const kp = this.keypair(user);
       let raw: string | null = null, tokensOut = 0n;
       if (side === "buy" && c && kp && c.enabled !== false && amount > 0 && amount <= c.maxBuySol) {
         // the balance check runs alongside the build: no extra wait
@@ -339,7 +357,7 @@ export class Trader {
       else if (raw) out.signature = await this.rpc("sendTransaction", [raw, { encoding: "base64", skipPreflight: true, maxRetries: 0 }]);
       else {
         out.route = "jupiter"; // sells, migrated tokens, and anything not on the pump.fun curve
-        const q = await this.quote(user, side, mint, amount);
+        const q = await this.quote(user, side, mint, amount, kp ?? undefined);
         const res = await fetch(`${JUP}/swap`, {
           method: "POST", headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(15_000),
           body: JSON.stringify({
@@ -357,40 +375,127 @@ export class Trader {
         tokensOut = BigInt(side === "buy" ? q.outAmount : q.inAmount);
       }
       out.sendMs = Date.now() - t0;
-      this.busy.delete(user); // sent: the next trade need not wait for this one to confirm
-      // resend every 2 s until it lands or the blockhash expires (~60 s)
-      for (let i = 0; i < 30; i++) {
-        await new Promise((r) => setTimeout(r, 2_000));
-        const st = (await this.rpc("getSignatureStatuses", [[out.signature]]).catch(() => null))?.value?.[0];
-        if (st?.err) throw new Error(failure(st.err));
-        if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) { out.ok = true; break; }
-        if (i % 2 === 1) await this.rpc("sendTransaction", [raw, { encoding: "base64", skipPreflight: true, maxRetries: 0 }]).catch(() => null);
-      }
-      if (!out.ok) throw new Error("Not confirmed in 60 s: it may still land, check the link");
+      this.busy.delete(lock); // sent: the next trade need not wait for this one to confirm
+      await this.land(out.signature!, raw);
+      out.ok = true;
       out.tokens = Number(tokensOut) / 1e6;
     } catch (e: any) {
       out.error = e.message;
     } finally {
-      this.busy.delete(user);
-      const wallet = this.keypair(user)?.publicKey.toBase58() ?? null;
-      if (out.ok && wallet) this.addCost(wallet, out);
-      if (out.ok && wallet && side === "buy") this.onBought(user, wallet, mint, (out.tokens ?? 0) * 1e6);
-      if (out.ok && wallet) this.onTraded(wallet);
+      this.busy.delete(lock);
+      this.finish(user, kp?.publicKey.toBase58() ?? null, out, t0);
       // sold out: close the token account, which gives back its rent (~0.002 SOL); a separate transaction,
       // so a balance that changed meanwhile cannot make the sell itself fail
-      if (out.ok && side === "sell" && amount >= 100) void this.closeEmpty(user, [mint]).catch((e) => log.warn(`web: closing ${mint} account: ${e.message}`));
-      appendFileSync(TRADE_LOG, JSON.stringify({ t: Date.now(), user, wallet, ...out }) + "\n");
-      log.info(`web: ${user} ${side} ${mint} via ${out.route ?? "-"}${out.sendMs != null ? ` sent in ${out.sendMs} ms` : ` stopped after ${Date.now() - t0} ms`} ${out.ok ? "ok" : `failed: ${out.error}`} ${out.signature ?? ""}`);
+      if (out.ok && side === "sell" && amount >= 100) void this.closeEmpty(user, [mint], kp ?? undefined).catch((e) => log.warn(`web: closing ${mint} account: ${e.message}`));
     }
     return out;
+  }
+
+  /**
+   * Buys `solEach` SOL of a pump.fun curve token from the trading wallet and every extra wallet at once:
+   * all transactions are built and signed first, then sent together. One result per wallet, in order.
+   */
+  async multiBuy(user: string, mint: string, solEach: number): Promise<(TradeResult & { wallet: string })[]> {
+    const c = this.conf[user];
+    const kps = this.keypairs(user);
+    if (!c || !kps.length) throw new Error("Add your trading wallet's private key in Settings first");
+    if (c.enabled === false) throw new Error("Trading is turned off (turn it on in Settings)");
+    if (!(solEach > 0 && solEach <= c.maxBuySol)) throw new Error(`Each wallet buys above 0 and at most ${c.maxBuySol} SOL (your max per buy)`);
+    if (this.busy.has(user)) throw new Error("A trade is already running");
+    this.busy.add(user);
+    const t0 = Date.now();
+    const tip = c.senderTip ?? 0;
+    const lamports = BigInt(Math.round(solEach * 1e9));
+    const outs = kps.map((kp) => ({ wallet: kp.publicKey.toBase58(), ok: false, signature: null, error: null, side: "buy", mint, sol: null, tokens: null } as TradeResult & { wallet: string }));
+    const built: ({ raw: string; tokens: bigint } | null)[] = kps.map(() => null);
+    try {
+      await Promise.all(kps.map(async (kp, i) => {
+        const [fast, bal] = await Promise.all([
+          this.fastBuy(kp, mint, lamports, c.slippagePct, tip).catch((e: Error) => e),
+          this.rpc("getBalance", [kp.publicKey.toBase58(), { commitment: "processed" }]).catch(() => null),
+        ]);
+        if (fast instanceof Error) outs[i].error = fast.message;
+        else if (!fast) outs[i].error = "Multi-wallet buys work only for tokens still on the pump.fun curve";
+        else if (bal && bal.value < (solEach + tip) * 1e9 + 5_000_000) outs[i].error = `Not enough SOL: the wallet has ${(bal.value / 1e9).toFixed(3)} SOL (keep ~0.005 for fees)`;
+        else built[i] = fast;
+      }));
+      // all at once, so they land in the same few blocks
+      await Promise.all(kps.map(async (_, i) => {
+        const b = built[i];
+        if (!b) return;
+        try {
+          outs[i].signature = tip ? await this.sendBoth(b.raw) : await this.rpc("sendTransaction", [b.raw, { encoding: "base64", skipPreflight: true, maxRetries: 0 }]);
+          outs[i].route = tip ? "pump.fun+sender" : "pump.fun";
+          outs[i].sol = solEach;
+          outs[i].sendMs = Date.now() - t0;
+        } catch (e: any) {
+          outs[i].error = e.message;
+          built[i] = null;
+        }
+      }));
+    } finally {
+      this.busy.delete(user);
+    }
+    await Promise.all(outs.map(async (out, i) => {
+      const b = built[i];
+      if (b && out.signature) {
+        try {
+          await this.land(out.signature, b.raw);
+          out.ok = true;
+          out.tokens = Number(b.tokens) / 1e6;
+        } catch (e: any) {
+          out.error = e.message;
+        }
+      }
+      this.finish(user, out.wallet, out, t0);
+    }));
+    log.info(`web: ${user} multi-wallet buy ${mint}: ${outs.filter((o) => o.ok).length} of ${outs.length} wallets ok`);
+    return outs;
+  }
+
+  /** Sells `pct` percent of a token from every wallet of the user (trading wallet and extra wallets) that holds it, all at once. */
+  async multiSell(user: string, mint: string, pct: number): Promise<(TradeResult & { wallet: string })[]> {
+    const kps = this.keypairs(user);
+    if (!kps.length) throw new Error("Add your trading wallet's private key in Settings first");
+    const held = await Promise.all(kps.map((kp) => this.tokenBalance(kp.publicKey.toBase58(), mint).catch(() => 0n)));
+    const holders = kps.filter((_, i) => held[i] > 0n);
+    if (!holders.length) throw new Error("None of your wallets hold this token");
+    return Promise.all(holders.map(async (kp) => {
+      const wallet = kp.publicKey.toBase58();
+      // the trading wallet without kpArg, so it shares the user's one-trade-at-a-time lock
+      const r = await this.trade(user, "sell", mint, pct, kp === kps[0] ? undefined : kp)
+        .catch((e: Error): TradeResult => ({ ok: false, signature: null, error: e.message, side: "sell", mint, sol: null, tokens: null }));
+      return { ...r, wallet };
+    }));
+  }
+
+  /** Resends every 2 s until the transaction lands or its blockhash expires (~60 s); throws if it failed or never landed. */
+  private async land(signature: string, raw: string): Promise<void> {
+    for (let i = 0; i < 30; i++) {
+      await new Promise((r) => setTimeout(r, 2_000));
+      const st = (await this.rpc("getSignatureStatuses", [[signature]]).catch(() => null))?.value?.[0];
+      if (st?.err) throw new Error(failure(st.err));
+      if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) return;
+      if (i % 2 === 1) await this.rpc("sendTransaction", [raw, { encoding: "base64", skipPreflight: true, maxRetries: 0 }]).catch(() => null);
+    }
+    throw new Error("Not confirmed in 60 s: it may still land, check the link");
+  }
+
+  /** After a trade: costs, holdings and the trade log. */
+  private finish(user: string, wallet: string | null, out: TradeResult, t0: number): void {
+    if (out.ok && wallet) this.addCost(wallet, out);
+    if (out.ok && wallet && out.side === "buy") this.onBought(user, wallet, out.mint, (out.tokens ?? 0) * 1e6);
+    if (out.ok && wallet) this.onTraded(wallet);
+    appendFileSync(TRADE_LOG, JSON.stringify({ t: Date.now(), user, wallet, ...out }) + "\n");
+    log.info(`web: ${user} ${out.side} ${out.mint}${wallet ? ` (${wallet.slice(0, 4)})` : ""} via ${out.route ?? "-"}${out.sendMs != null ? ` sent in ${out.sendMs} ms` : ` stopped after ${Date.now() - t0} ms`} ${out.ok ? "ok" : `failed: ${out.error}`} ${out.signature ?? ""}`);
   }
 
   /**
    * Closes the wallet's empty token accounts (only those of `mints` when given): the rent each one holds
    * (~0.002 SOL) goes back to the wallet. Up to 20 per transaction; waits for each to confirm.
    */
-  async closeEmpty(user: string, mints?: string[]): Promise<{ closed: number; sol: number; signatures: string[]; error: string | null }> {
-    const kp = this.keypair(user);
+  async closeEmpty(user: string, mints?: string[], kpArg?: Keypair): Promise<{ closed: number; sol: number; signatures: string[]; error: string | null }> {
+    const kp = kpArg ?? this.keypair(user);
     if (!kp) throw new Error("Add your trading wallet's private key in Settings first");
     const owner = kp.publicKey.toBase58();
     const empty: { pubkey: PublicKey; program: PublicKey; lamports: number }[] = [];

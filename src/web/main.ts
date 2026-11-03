@@ -35,6 +35,7 @@ async function main(): Promise<void> {
   const httpUrl = env("RPC_HTTP_URL") || wsUrl.replace(/^ws/, "http");
   const trader = new Trader(httpUrl);
   const botState = `http://127.0.0.1:${env("DASHBOARD_PORT", "8080")}/api/state`;
+  const sniperState = `http://127.0.0.1:${env("WEB_SNIPER_DASHBOARD_PORT", "8081")}/api/state`; // the sniper paper test (pumpbot-sniper)
   const tgToken = env("TELEGRAM_BOT_TOKEN");
   const links = env("WEB_LINKS", DEFAULT_LINKS).split(",").map((s) => s.split("|")).filter((p) => p.length === 2 && p[1].includes("{mint}"))
     .map(([label, url]) => ({ label: label.trim(), url: url.trim() }));
@@ -108,8 +109,9 @@ async function main(): Promise<void> {
   engine.onCopiedBuy = (users, mint, tr) => {
     for (const user of users) {
       if (!trader.autoOn(user) || engine.holds(user, mint)) continue;
-      const high = engine.check(mint)?.signals.filter((x) => x.level === "high").map((x) => x.text) ?? [];
-      void trader.autoBuy(user, mint, high.length ? high.join(", ") : null).then((r) => {
+      const chk = engine.check(mint);
+      const high = chk?.signals.filter((x) => x.level === "high").map((x) => x.text) ?? [];
+      void trader.autoBuy(user, mint, high.length ? high.join(", ") : null, chk?.summary ?? null).then((r) => {
         const lead = `copied wallet ${tr.user.slice(0, 4)}… bought ${tr.sol.toFixed(2)} SOL`;
         if ("result" in r) {
           const x = r.result;
@@ -169,7 +171,11 @@ async function main(): Promise<void> {
   const refresh = async () => {
     if (refreshing) return;
     refreshing = true;
-    await engine.refreshHoldings().catch((e) => log.warn(`web: holdings: ${e.message}`));
+    // a call that never returns must not stop all later refreshes (balances once froze for 6 h)
+    let timer: NodeJS.Timeout | undefined;
+    const stuck = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("refresh took over 60 s, starting a new one")), 60_000)));
+    await Promise.race([engine.refreshHoldings(), stuck]).catch((e) => log.warn(`web: holdings: ${e.message}`));
+    clearTimeout(timer);
     refreshing = false;
   };
   void refresh();
@@ -211,10 +217,12 @@ async function main(): Promise<void> {
   const bot = async (): Promise<string> => {
     if (Date.now() - botCache.at < 2_000) return botCache.body;
     try {
-      const s: any = await (await fetch(botState, { signal: AbortSignal.timeout(5_000) })).json();
+      const get = (url: string) => fetch(url, { signal: AbortSignal.timeout(5_000) }).then((r) => r.json());
+      const [s, sn]: any[] = await Promise.all([get(botState), get(sniperState).catch(() => null)]); // the sniper runs only while tested
       const body = JSON.stringify({
         ok: true, uptimeSec: s.uptimeSec, paused: s.paused, health: s.health,
-        books: s.books.map(({ history, ...b }: any) => b), positions: s.positions, trades: s.trades.slice(0, 20),
+        books: [...s.books, ...(sn?.books ?? [])].map(({ history, ...b }: any) => b), positions: [...s.positions, ...(sn?.positions ?? [])],
+        trades: [...s.trades, ...(sn?.trades ?? [])].sort((a: any, b: any) => b.closedAt - a.closedAt).slice(0, 20),
       });
       botCache = { at: Date.now(), body };
     } catch (e: any) {
@@ -337,6 +345,16 @@ async function main(): Promise<void> {
         const kp = tradeKey ? Trader.parseKey(tradeKey) : null;
         if (tradeKey && !kp) return send(res, 400, { error: "That is not a Solana private key (base58 text, as Phantom or GMGN export it)" });
         if (kp && !wallets.includes(kp.publicKey.toBase58())) return send(res, 400, { error: `This key belongs to ${kp.publicKey.toBase58()}: add that address to My wallets first` });
+        // extra wallets for multi-wallet buys: replace the saved list when given
+        const extraRaw = String(j.tradeExtraKeys ?? "").split(/\s+/).filter(Boolean);
+        const extra = extraRaw.map((k) => Trader.parseKey(k));
+        if (extra.some((k) => !k)) return send(res, 400, { error: "Extra buy wallets: one Solana private key per line", field: "s-xk" });
+        const extraKps = [...new Map(extra.map((k) => [k!.publicKey.toBase58(), k!])).values()];
+        const mainWallet = kp?.publicKey.toBase58() ?? trader.info(user).wallet;
+        if (extraKps.length && !mainWallet) return send(res, 400, { error: "Save the trading wallet's key first, then the extra wallets", field: "s-k" });
+        const notOwn = extraKps.map((k) => k.publicKey.toBase58()).filter((w) => !wallets.includes(w));
+        if (notOwn.length) return send(res, 400, { error: `Extra buy wallets: add ${notOwn.join(", ")} to My wallets first`, field: "s-xk" });
+        if (extraKps.some((k) => k.publicKey.toBase58() === mainWallet)) return send(res, 400, { error: "Extra buy wallets: that key is the trading wallet itself", field: "s-xk" });
         const maxBuySol = Number(j.maxBuySol), slippagePct = Number(j.slippagePct);
         if (j.maxBuySol !== undefined && !(maxBuySol > 0 && maxBuySol <= 10)) return send(res, 400, { error: "Max buy is between 0 and 10 SOL" });
         if (j.slippagePct !== undefined && !(slippagePct >= 1 && slippagePct <= 50)) return send(res, 400, { error: "Slippage is between 1% and 50%" });
@@ -344,6 +362,8 @@ async function main(): Promise<void> {
         if (j.senderTip !== undefined && !SENDER_TIPS.includes(senderTip)) return send(res, 400, { error: "Unknown Sender tip" });
         if (j.autoSol !== undefined && !(autoSol > 0 && autoSol <= (j.maxBuySol !== undefined ? maxBuySol : trader.info(user).maxBuySol))) return send(res, 400, { error: "SOL per auto-buy must be above 0 and at most your max per buy" });
         if (j.dailyCapSol !== undefined && !(dailyCapSol > 0 && dailyCapSol <= 100)) return send(res, 400, { error: "Daily cap is between 0 and 100 SOL" });
+        const minHolders = Number(j.minHolders);
+        if (j.minHolders !== undefined && !(Number.isInteger(minHolders) && minHolders >= 0 && minHolders <= 1000)) return send(res, 400, { error: "Min holders is a whole number from 0 to 1000", field: "a-hold" });
         let warning = "";
         if (gmgnKey) {
           // check the key before saving it: a wrong key would only show up later as an error on the wallets page
@@ -364,8 +384,9 @@ async function main(): Promise<void> {
         const wasAuto = trader.autoOn(user);
         const wasFollow = trader.followsSells(user);
         if (j.tradeRemove === true) trader.set(user, { key: null });
-        else trader.set(user, { key: kp ?? undefined, maxBuySol: j.maxBuySol !== undefined ? maxBuySol : undefined, slippagePct: j.slippagePct !== undefined ? slippagePct : undefined, enabled: typeof j.tradeEnabled === "boolean" ? j.tradeEnabled : undefined,
+        else trader.set(user, { key: kp ?? undefined, extraKeys: extraKps.length ? extraKps : j.tradeExtraRemove === true ? [] : undefined, maxBuySol: j.maxBuySol !== undefined ? maxBuySol : undefined, slippagePct: j.slippagePct !== undefined ? slippagePct : undefined, enabled: typeof j.tradeEnabled === "boolean" ? j.tradeEnabled : undefined,
           auto: typeof j.auto === "boolean" ? j.auto : undefined, followSells: typeof j.followSells === "boolean" ? j.followSells : undefined, skipRisky: typeof j.skipRisky === "boolean" ? j.skipRisky : undefined,
+          checklist: typeof j.checklist === "boolean" ? j.checklist : undefined, minHolders: j.minHolders !== undefined ? minHolders : undefined,
           autoSol: j.autoSol !== undefined ? autoSol : undefined, senderTip: j.senderTip !== undefined ? senderTip : undefined, dailyCapSol: j.dailyCapSol !== undefined ? dailyCapSol : undefined });
         if (wasAuto !== trader.autoOn(user)) log.info(`web: ${user} turned auto-buy ${wasAuto ? "off" : "on"}`);
         if (wasFollow !== trader.followsSells(user)) log.info(`web: ${user} turned follow sells ${wasFollow ? "off" : "on"}`);
@@ -409,6 +430,16 @@ async function main(): Promise<void> {
         const side = j.side === "sell" ? "sell" : j.side === "buy" ? "buy" : null;
         const mint = String(j.mint ?? "").trim();
         if (!side || !isAddress(mint)) return send(res, 400, { error: "bad trade" });
+        if (url.pathname === "/api/trade" && j.multi === true) {
+          try {
+            const pct = Number(j.amount);
+            if (side === "sell" && !(pct > 0 && pct <= 100)) throw new Error("Choose how much to sell");
+            const results = side === "buy" ? await trader.multiBuy(user, mint, Number(j.amount)) : await trader.multiSell(user, mint, pct);
+            return send(res, 200, { ok: results.some((r) => r.ok), results });
+          } catch (e: any) {
+            return send(res, 200, { ok: false, error: e.message });
+          }
+        }
         if (url.pathname === "/api/trade") return send(res, 200, await trader.trade(user, side, mint, Number(j.amount)));
         try {
           const { jup, ...q } = await trader.quote(user, side, mint, Number(j.amount));

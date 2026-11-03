@@ -610,7 +610,8 @@ export class Bot {
       },
       books: this.books.map((b) => {
         const v = b.view();
-        return { name: b.name, equity: v.equitySol, balance: v.balanceSol, start: v.startBalanceSol, stats: v.stats, open: v.open, maxOpen: v.maxOpen, history: this.equityHistory.get(b.name) ?? [] };
+        const sniper = b.p.kind === "sniper" ? { launches: b.launches, skips: Object.fromEntries(b.skips) } : {};
+        return { name: b.name, equity: v.equitySol, balance: v.balanceSol, start: v.startBalanceSol, stats: v.stats, open: v.open, maxOpen: v.maxOpen, ...sniper, history: this.equityHistory.get(b.name) ?? [] };
       }),
       positions,
       trades: this.books.flatMap((b) => b.tracker.history).sort((a, b) => b.closedAt - a.closedAt).slice(0, 30),

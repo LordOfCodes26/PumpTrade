@@ -6,6 +6,7 @@ import { appendFileSync, chmodSync, createReadStream, existsSync, mkdirSync, rea
 import { createInterface } from "node:readline";
 import { createGunzip } from "node:zlib";
 import { RawRepeats, summarize, TokenBook, type Summary, type Token, type Trade, type TradeNews } from "../checker/tokens";
+import { checklist } from "../checklist";
 import { gmgnApi, GmgnError } from "../gmgn";
 import { log } from "../log";
 import { ammEventsFromLogs, fetchPoolMints, toTradeEvent } from "../pump/amm";
@@ -1125,7 +1126,7 @@ export class Engine {
     const sum = summarize(tok, this.book.smart, Date.now(), !!this.livePrice(mint));
     // 10 largest holders we know of (from the trades seen; the pool's own account never trades)
     const holders = user ? [...tok.balances].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([w, b]) => ({ wallet: w, pct: (b / 1e15) * 100, tags: this.walletTags(tok, w, user) })) : [];
-    return { mint, symbol: symbolOf(tok, mint), name: tok.name, summary: sum, signals: signals(sum, []), holders, copied: user ? this.copiedBuys(user).get(mint) ?? null : null };
+    return { mint, symbol: symbolOf(tok, mint), name: tok.name, summary: sum, signals: signals(sum, []), checklist: checklist(sum), holders, copied: user ? this.copiedBuys(user).get(mint) ?? null : null };
   }
 }
 
