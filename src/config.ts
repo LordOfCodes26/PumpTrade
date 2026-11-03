@@ -18,11 +18,18 @@ export interface StrategyParams {
   // callout = after a leader buys, buy once the token reaches entryMultiple x the leader's entry
   // slowcook = our own version of the leader's selection, at the 45 SOL crossing, no leader needed
   // ml = buy at the 45 SOL crossing when the trained model's score is high enough
-  kind: "filter" | "copy" | "revival" | "callout" | "slowcook" | "ml";
+  // sniper = buy new launches within the first second when they pass the launch filters
+  // checklist = buy while real buying comes in, only coins that pass every check of src/checklist.ts
+  kind: "filter" | "copy" | "revival" | "callout" | "slowcook" | "ml" | "sniper" | "checklist";
   mlThreshold?: number; // ml: minimum score (0 = use the threshold stored with the model)
   trailAfterX?: number; // trailing stop: once mcap reached entry x this...
   trailPct?: number; // ...exit when it falls this % below its high
   slowcook?: SlowcookRules;
+  sniper?: SniperRules;
+  checklist?: ChecklistRules;
+  entryDelayMs?: number; // overrides ENTRY_DELAY_MS for this strategy
+  exitDelayMs?: number; // overrides EXIT_DELAY_MS for this strategy
+  telegramTrades?: boolean; // false: no Telegram message per buy / sell (summaries still include it)
   entryMultiple: number; // callout: buy at this multiple of the leader's entry market cap...
   maxEntryMultiple: number; // ...but not above this one (don't chase)
   exitWithLeader: boolean; // callout: sell everything when the leader has sold its whole bag
@@ -63,6 +70,23 @@ export interface SlowcookRules {
   maxBuy15mSol: number; // no single buy above this in the last 15 min
   minMinSince30: number; // took at least this many minutes to climb from 30 SOL
   maxBuySol5m: number; // at most this much SOL bought in the last 5 min
+}
+
+/** Entry rules of the checklist strategy (src/checklist.ts decides "safe"; these decide "now"). */
+export interface ChecklistRules {
+  minAgeSec: number; // launch seen at least this long ago
+  maxAgeSec: number;
+  minHolders: number;
+  minNet60sSol: number; // SOL bought minus sold in the last 60 s
+}
+
+/** Launch filters for the sniper (see python/sniper.py, bundlelab.py, devlab.py). */
+export interface SniperRules {
+  decideMs: number; // wait this long after the create to see the same-block bundle, then decide
+  minDevBuySol: number; // creator's own buy at launch
+  maxDevBuySol: number;
+  maxBundlePct: number; // other wallets' buys before the decision, % of supply (0 = off)
+  maxDevBestMcapSol: number; // skip creators whose earlier token reached this market cap (0 = off)
 }
 
 export function loadConfig() {
@@ -277,7 +301,68 @@ export function loadConfig() {
     maxOpenPositions: num("ML_MAX_OPEN_POSITIONS", 30),
   };
 
-  const all = { early, mcap, copy, revival, callout, callout15, slowcook, ml };
+  // "sniper": buy new launches about half a second after the create, if the launch passes the
+  // filters (dev buy size, bundle share, no famous creator); quick take profit / stop / time exit.
+  const sniper: StrategyParams = {
+    name: "sniper",
+    ...filter,
+    kind: "sniper",
+    minAgeSec: 0,
+    maxAgeSec: 0,
+    minBuys: 0,
+    minUniqueBuyers: 0,
+    minNetSolInflow: 0,
+    minMcapSol: 0,
+    maxMcapSol: 0,
+    maxCurveProgress: 1,
+    maxDevBuySol: Infinity, // checked in sniper.maxDevBuySol
+    rejectIfDevSold: false,
+    takeProfitPct: num("SNIPER_TAKE_PROFIT_PCT", 50),
+    stopLossPct: num("SNIPER_STOP_LOSS_PCT", 25),
+    maxHoldSec: num("SNIPER_MAX_HOLD_SEC", 60),
+    sniper: {
+      decideMs: num("SNIPER_DECIDE_MS", 200),
+      minDevBuySol: num("SNIPER_MIN_DEV_BUY_SOL", 0),
+      maxDevBuySol: num("SNIPER_MAX_DEV_BUY_SOL", 3),
+      maxBundlePct: num("SNIPER_MAX_BUNDLE_PCT", 20),
+      maxDevBestMcapSol: num("SNIPER_MAX_DEV_BEST_MCAP_SOL", 100),
+    },
+    entryDelayMs: num("SNIPER_ENTRY_DELAY_MS", 400), // fast pump.fun buy + Helius Sender lands in ~1 slot
+    exitDelayMs: num("SNIPER_EXIT_DELAY_MS", 400),
+    telegramTrades: num("SNIPER_TELEGRAM_TRADES", 0) !== 0, // dozens of trades an hour
+    ...shared,
+    buySizeSol: num("SNIPER_BUY_SIZE_SOL", shared.buySizeSol),
+    maxOpenPositions: num("SNIPER_MAX_OPEN_POSITIONS", 10),
+    dailyLossLimitSol: num("SNIPER_DAILY_LOSS_LIMIT_SOL", shared.dailyLossLimitSol),
+  };
+
+  // "checklist": a coin that passes every check (dev holds, no bundle holding, no whale, low dump risk,
+  // enough holders) while net buying comes in. Paper test of "what traders look for"; see python/copyfilter.py.
+  const checklist: StrategyParams = {
+    ...sniper,
+    name: "checklist",
+    kind: "checklist",
+    sniper: undefined,
+    minMcapSol: num("CHECKLIST_MIN_MCAP_SOL", 40),
+    maxMcapSol: num("CHECKLIST_MAX_MCAP_SOL", 150),
+    takeProfitPct: num("CHECKLIST_TAKE_PROFIT_PCT", 50),
+    stopLossPct: num("CHECKLIST_STOP_LOSS_PCT", 30),
+    maxHoldSec: num("CHECKLIST_MAX_HOLD_SEC", 1800),
+    checklist: {
+      minAgeSec: num("CHECKLIST_MIN_AGE_SEC", 60),
+      maxAgeSec: num("CHECKLIST_MAX_AGE_SEC", 1800),
+      minHolders: num("CHECKLIST_MIN_HOLDERS", 15),
+      minNet60sSol: num("CHECKLIST_MIN_NET_60S_SOL", 1),
+    },
+    entryDelayMs: undefined,
+    exitDelayMs: undefined,
+    telegramTrades: num("CHECKLIST_TELEGRAM_TRADES", 0) !== 0,
+    buySizeSol: num("CHECKLIST_BUY_SIZE_SOL", shared.buySizeSol),
+    maxOpenPositions: num("CHECKLIST_MAX_OPEN_POSITIONS", 10),
+    dailyLossLimitSol: num("CHECKLIST_DAILY_LOSS_LIMIT_SOL", shared.dailyLossLimitSol),
+  };
+
+  const all = { early, mcap, copy, revival, callout, callout15, slowcook, ml, sniper, checklist };
   const names = str("STRATEGIES", "early,mcap").split(",").map((s) => s.trim()).filter(Boolean);
   for (const n of names) if (!(n in all)) throw new Error(`unknown strategy "${n}" in STRATEGIES (have: ${Object.keys(all).join(", ")})`);
 

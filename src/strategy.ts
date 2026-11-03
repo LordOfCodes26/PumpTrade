@@ -11,6 +11,7 @@ export class TokenWatch {
   buys = 0;
   buyers = new Set<string>();
   netInflowSol = 0;
+  bundleTokens = 0n; // tokens bought by wallets other than the creator (sniper: before its decision)
   lastTrade: TradeEvent | null = null;
   decidedBy = new Set<string>(); // strategies that entered or rejected; never re-evaluated by them
 
@@ -27,6 +28,7 @@ export class TokenWatch {
     } else if (t.isBuy) {
       this.buys++;
       this.buyers.add(t.user);
+      if (t.user !== this.create.user && t.user !== this.create.creator) this.bundleTokens += t.tokenAmount;
     }
     if (!t.isBuy && (t.user === this.create.user || t.user === this.create.creator)) this.devSold = true;
     this.netInflowSol += t.isBuy ? sol : -sol;

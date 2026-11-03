@@ -2,6 +2,9 @@
 //   npm start            paper-trade on live pump.fun data (all strategies in STRATEGIES)
 //   npm run watch        just print live launches / trades / graduations
 //   npm start -- -v      also log why tokens were skipped
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { summarize, TokenBook } from "./checker/tokens";
+import { checklist } from "./checklist";
 import { CommandListener, type Command } from "./commands";
 import { loadConfig, type Config, type StrategyParams } from "./config";
 import { PaperExecutor } from "./executor";
@@ -16,7 +19,7 @@ import { PathRecorder } from "./paths";
 import { RawTradeRecorder } from "./rawtrades";
 import { msg, Notifier, type BookView } from "./notify";
 import { ammEventsFromLogs, fetchPoolMints, isPoolCreated, poolForMint, toTradeEvent, type AmmTrade } from "./pump/amm";
-import { curveProgress, mcapSol, priceSol, toSol } from "./pump/curve";
+import { curveProgress, INITIAL_REAL_TOKEN_RESERVES, mcapSol, priceSol, toSol } from "./pump/curve";
 import type { CompleteEvent, CreateEvent, PumpEvent, TradeEvent } from "./pump/events";
 import { tokenBalance } from "./reconcile";
 import { RiskManager } from "./risk";
@@ -38,6 +41,9 @@ class Book {
   readonly leaderEntries = new Map<string, { mcap: number; at: number; who: string; leader: string }>();
   /** buys waiting for their delayed fill */
   readonly pending = new Set<string>();
+  /** sniper: launches seen, and why the rest were skipped */
+  launches = 0;
+  readonly skips = new Map<string, number>();
 
   holds(mint: string): boolean {
     return this.tracker.positions.has(mint) || this.pending.has(mint);
@@ -88,7 +94,14 @@ export class Bot {
   private readonly raw: RawTradeRecorder | null;
   private readonly mentions: MentionStream;
   private poolMint = new Map<string, { mint: string; quoteMint: string }>(); // PumpSwap pool -> token
+  private devs = new Map<string, number>(); // creator -> best market cap of its earlier tokens (data/devs.json)
+  private devsMtime = 0;
+  private launchFeeBps = 125; // fee on the latest trade of a fresh curve, for launches with no trade seen yet
   private ammTrades = 0;
+  // checklist strategy: the checker's view of each token (holders, dev, bundle, dump risk), as the site shows it
+  private readonly tokens: TokenBook | null;
+  private checkedAt = new Map<string, number>(); // mint -> last full check (summaries are not free)
+  private tokensPrunedAt = 0;
   // dashboard
   dashboard: Dashboard | null = null;
   private feed: Record<string, unknown>[] = []; // our buys / sells, newest first
@@ -115,6 +128,8 @@ export class Bot {
     this.ai = cfg.aiEnabled ? new NarrativeScorer(cfg.rpcHttpUrl, cfg.aiModel, cfg.aiMaxPerHour) : null;
     this.mentions = new MentionStream(cfg.rpcWsUrl, (sig, logs, key) => this.onMentionLogs(sig, logs, key));
     for (const w of this.leaders) this.mentions.add(w); // the leaders' PumpSwap trades
+    this.tokens = cfg.strategies.some((p) => p.kind === "checklist") ? new TokenBook() : null;
+    this.tokens?.loadSmart();
   }
 
   private symbolFor(mint: string): string {
@@ -128,14 +143,66 @@ export class Bot {
   }
 
   private onCreate(sig: string, ev: CreateEvent): void {
-    this.watching.set(ev.mint, new TokenWatch(ev, sig));
+    const w = new TokenWatch(ev, sig);
+    this.watching.set(ev.mint, w);
     this.market.onCreate(ev);
+    if (ev.solQuoted && !ev.mayhem) this.tokens?.onCreate({ t: Date.now(), mint: ev.mint, name: ev.name, symbol: ev.symbol, uri: ev.uri, creator: ev.creator, user: ev.user }, false);
+    for (const book of this.books) {
+      if (book.p.kind === "sniper") setTimeout(() => this.checkSniper(book, w), book.p.sniper!.decideMs);
+    }
+  }
+
+  /** sniper strategy: decide on a launch decideMs after its create, from what the stream has shown so far. */
+  private checkSniper(book: Book, w: TokenWatch): void {
+    const r = book.p.sniper!, c = w.create;
+    book.launches++;
+    const bundlePct = (Number(w.bundleTokens) / 1e15) * 100; // supply is 1B tokens with 6 decimals
+    const best = this.devs.get(c.creator) ?? 0;
+    const why =
+      !c.solQuoted ? "not SOL-quoted" :
+      c.mayhem ? "mayhem mode" :
+      w.devSold ? "dev sold" :
+      w.devBuySol < r.minDevBuySol ? "dev buy too small" :
+      w.devBuySol > r.maxDevBuySol ? "dev buy too big" :
+      r.maxBundlePct && bundlePct > r.maxBundlePct ? "bundle too big" :
+      r.maxDevBestMcapSol && best >= r.maxDevBestMcapSol ? "famous creator" : "";
+    if (why) {
+      book.skips.set(why, (book.skips.get(why) ?? 0) + 1);
+      return void log.debug(`[${book.name}] skip ${c.symbol}: ${why}`);
+    }
+    // No trade seen yet (the dev did not buy, or the stream missed it): the curve is still at its start.
+    const t: TradeEvent = w.lastTrade ?? {
+      mint: c.mint, user: c.user, isBuy: true, solAmount: 0n, tokenAmount: 0n,
+      virtualSolReserves: 30_000_000_000n, virtualTokenReserves: 1_073_000_000_000_000n, realTokenReserves: INITIAL_REAL_TOKEN_RESERVES,
+      feeBps: this.launchFeeBps, solQuoted: true, mayhem: false,
+    };
+    const mcap = mcapSol(t.virtualSolReserves, t.virtualTokenReserves);
+    this.enter(book, c.symbol, t,
+      `snipe · dev buy ${w.devBuySol.toFixed(2)} SOL · bundle ${bundlePct.toFixed(1)}% (${w.buyers.size} wallets) · ` +
+        `creator best ${best ? best.toFixed(0) + " SOL" : "new"} · mcap ${mcap.toFixed(0)} SOL`);
+  }
+
+  /** (Re)load data/devs.json ({devs: {address: [launched, migrated, best_mcap_sol]}}) when it changed. */
+  private loadDevs(): void {
+    const path = "data/devs.json";
+    if (!this.books.some((b) => b.p.sniper?.maxDevBestMcapSol) || !existsSync(path)) return;
+    const mtime = statSync(path).mtimeMs;
+    if (mtime === this.devsMtime) return;
+    try {
+      const j = JSON.parse(readFileSync(path, "utf8"));
+      this.devs = new Map(Object.entries(j.devs as Record<string, number[]>).map(([a, v]) => [a, v[2]]));
+      this.devsMtime = mtime;
+      log.info(`loaded ${this.devs.size} creators from ${path}`);
+    } catch (e: any) {
+      log.warn(`could not read ${path}: ${e.message}`);
+    }
   }
 
   private onTrade(sig: string, t: TradeEvent): void {
     if (t.solQuoted && !t.mayhem) {
       this.raw?.onTrade(t, "c");
       const s = this.market.onTrade(t);
+      if (s.mcap < 35) this.launchFeeBps = t.feeBps;
       if (t.isBuy && this.leaders.has(t.user)) this.snapshots?.onLeaderBuy(t.mint); // before onTrade: it may be the crossing
       if (this.leaders.has(t.user)) this.pushLeader(t, "curve");
       if (this.ai) this.maybeRateNarrative(s, t);
@@ -146,6 +213,10 @@ export class Bot {
         else if (book.p.kind === "callout") this.checkCallout(book, s, t);
         else if (book.p.kind === "slowcook") this.checkSlowcook(book, s, t);
         else if (book.p.kind === "ml") this.checkMl(book, s, t);
+      }
+      if (this.tokens) {
+        this.tokens.onTrade(t.mint, { t: Date.now(), user: t.user, buy: t.isBuy, sol: toSol(t.solAmount), tokens: Number(t.tokenAmount), mcap: s.mcap }, false);
+        for (const book of this.books) if (book.p.kind === "checklist") this.checkChecklist(book, t);
       }
     }
     for (const book of this.books) {
@@ -211,6 +282,7 @@ export class Bot {
     this.raw?.onTrade(t, "a");
     const s = this.market.onTrade(t);
     this.paths?.onTrade(s, t);
+    this.tokens?.onTrade(t.mint, { t: Date.now(), user: t.user, buy: t.isBuy, sol: toSol(t.solAmount), tokens: Number(t.tokenAmount), mcap: s.mcap }, true);
     for (const book of this.books) {
       const pos = book.tracker.positions.get(t.mint);
       if (pos) {
@@ -287,6 +359,31 @@ export class Bot {
     const age = this.market.ageSec(s);
     this.enter(book, this.symbolFor(s.mint), t,
       `ml score ${score.toFixed(3)} (>= ${thr.toFixed(3)}) · age ${age.exact ? "" : ">"}${Math.round(age.sec / 60)}m · mcap ${s.mcap.toFixed(0)} SOL`);
+  }
+
+  /**
+   * checklist strategy: a young curve token with net buying coming in that passes every check of
+   * src/checklist.ts (unknown counts as a fail here). Cheap tests first; the full check at most every 2 s.
+   */
+  private checkChecklist(book: Book, t: TradeEvent): void {
+    const p = book.p, r = p.checklist!, now = Date.now();
+    if (!t.isBuy || book.entered.has(t.mint) || book.holds(t.mint)) return;
+    const tok = this.tokens!.get(t.mint);
+    if (!tok?.launch || tok.launch.inferred || tok.migrated) return;
+    const age = (now - tok.launch.t) / 1000;
+    if (age < r.minAgeSec || age > r.maxAgeSec || tok.balances.size < r.minHolders) return;
+    if (tok.mcap < p.minMcapSol || (p.maxMcapSol && tok.mcap > p.maxMcapSol)) return;
+    if (now - (this.checkedAt.get(t.mint) ?? 0) < 2_000) return;
+    this.checkedAt.set(t.mint, now);
+    const sum = summarize(tok, this.tokens!.smart, now);
+    if (sum.net60s < r.minNet60sSol) return;
+    const list = checklist(sum, r.minHolders);
+    const bad = list.find((c) => c.ok !== true);
+    if (bad) return void log.debug(`[${book.name}] skip ${tok.symbol || t.mint.slice(0, 6)}: ${bad.label} (${bad.detail})`);
+    book.entered.add(t.mint); // one entry per token per run
+    this.enter(book, this.symbolFor(t.mint), t,
+      `checklist · age ${Math.round(age / 60)}m · ${sum.holders} holders · top1 ${sum.top1.toFixed(0)}% · bundle holds ${sum.bundle!.holdPct.toFixed(1)}% · ` +
+        `risk ${Math.round(sum.dumpRisk! * 100)}% · net 60s ${sum.net60s.toFixed(1)} SOL · mcap ${sum.mcap.toFixed(0)} SOL`);
   }
 
   /** callout strategy: a token the leader bought reached the entry multiple of its entry. */
@@ -389,11 +486,12 @@ export class Bot {
         `${tag} BUY  ${symbol.padEnd(10)} ${size.toFixed(3)} SOL @ ` +
           `${priceSol(state.virtualSolReserves, state.virtualTokenReserves).toExponential(3)} (signal ${signalMcap.toFixed(0)} → fill ${nowMcap.toFixed(0)} SOL)  fee=${state.feeBps}bps  (${reason})  ${t.mint}`,
       );
-      if (this.cfg.telegramTrades) this.notifier.send(msg.buy(book.name, symbol, t.mint, size, reason));
+      if (this.cfg.telegramTrades && book.p.telegramTrades !== false) this.notifier.send(msg.buy(book.name, symbol, t.mint, size, reason));
       this.pushFeed({ type: "buy", strategy: book.name, symbol, mint: t.mint, sol: size, reason });
       onFilled?.(pos);
     };
-    if (this.cfg.entryDelayMs > 0) setTimeout(fill, this.cfg.entryDelayMs);
+    const delay = book.p.entryDelayMs ?? this.cfg.entryDelayMs;
+    if (delay > 0) setTimeout(fill, delay);
     else fill();
   }
 
@@ -430,8 +528,9 @@ export class Bot {
       if (pos.closing && !immediate) return;
       pos.closing = true;
     }
-    if (immediate || this.cfg.exitDelayMs <= 0) return this.sellNow(book, pos, full ? pos.tokens : tokens, reason);
-    setTimeout(() => this.sellNow(book, pos, full ? pos.tokens : tokens, reason), this.cfg.exitDelayMs);
+    const delay = book.p.exitDelayMs ?? this.cfg.exitDelayMs;
+    if (immediate || delay <= 0) return this.sellNow(book, pos, full ? pos.tokens : tokens, reason);
+    setTimeout(() => this.sellNow(book, pos, full ? pos.tokens : tokens, reason), delay);
   }
 
   private sellNow(book: Book, pos: Position, tokens: bigint, reason: string): void {
@@ -446,7 +545,7 @@ export class Bot {
     reason = reason.replace(/([+-]\d+%)$/, () => `${proceeds >= cost ? "+" : ""}${((proceeds / cost - 1) * 100).toFixed(0)}%`);
     const pnl = full ? book.tracker.close(pos, proceeds, reason) : book.tracker.closePart(pos, tokens, proceeds, reason);
     book.risk.recordPnl(pnl);
-    if (this.cfg.telegramTrades) {
+    if (this.cfg.telegramTrades && book.p.telegramTrades !== false) {
       const pct = (proceeds / cost - 1) * 100;
       this.notifier.send(
         msg.sell(book.name, pos.symbol, pos.mint, pnl, pct, reason.replace(/\s*[+-]\d+%$/, ""), pos.holdSec(), book.executor.balanceSol),
@@ -572,6 +671,17 @@ export class Bot {
   }
 
   housekeeping(): void {
+    this.loadDevs();
+    if (this.tokens) {
+      // the strategy only looks at tokens up to maxAgeSec old: keep 2 h of idle tokens, not the checker's 24 h
+      const now = Date.now();
+      if (now - this.tokensPrunedAt > 60_000) {
+        this.tokensPrunedAt = now;
+        this.tokens.prune(now + 24 * 3600_000 - 2 * 3600_000, (mint) => this.books.some((b) => b.tracker.positions.has(mint)));
+        this.tokens.loadSmart();
+        for (const [mint, at] of this.checkedAt) if (now - at > 3600_000) this.checkedAt.delete(mint);
+      }
+    }
     for (const [mint, w] of this.watching) if (w.ageSec() > this.watchSec) this.watching.delete(mint);
     this.market.prune((mint) => this.snapshots?.isPending(mint) || this.paths?.isTracked(mint) || this.books.some((b) => b.tracker.positions.has(mint)));
     this.snapshots?.flush();
@@ -589,7 +699,8 @@ export class Bot {
 
   stats(): void {
     for (const book of this.books) {
-      log.info(`[stats] [${book.name}] ${book.tracker.summary()} balance=${book.executor.balanceSol.toFixed(4)} SOL`);
+      const skips = book.p.kind === "sniper" ? ` launches=${book.launches} skipped: ${[...book.skips].map(([k, n]) => `${k} ${n}`).join(", ") || "none"}` : "";
+      log.info(`[stats] [${book.name}] ${book.tracker.summary()} balance=${book.executor.balanceSol.toFixed(4)} SOL${skips}`);
     }
     log.info(`[stats] watching=${this.watching.size} tracked=${this.market.size} snapshots_pending=${this.snapshots?.pendingCount ?? 0} paths=${this.paths?.size ?? 0} mentions=${this.mentions.size} mention_txs=${this.mentionTxs} leader_txs=${this.leaderTxs} amm_trades=${this.ammTrades}`);
   }
