@@ -196,6 +196,9 @@ export class Engine {
   /** A copied wallet sold a token this user holds; share is the part of its bag it sold (null: unknown). */
   onCopiedSell: (user: string, mint: string, tr: Trade, share: number | null) => void = () => {};
 
+  /** Each live trade's market cap in SOL (exit rules). */
+  onPrice: (mint: string, mcap: number) => void = () => {};
+
   private rebuildSets(): void {
     this.own = new Set(Object.values(this.settings).flatMap((s) => s.wallets));
     this.copied = new Set(Object.values(this.settings).flatMap((s) => s.copied));
@@ -218,6 +221,7 @@ export class Engine {
     if (own || copied) this.record(tr.user, mint, tr, !tr.buy && heldBefore > 0 ? Math.min(1, tr.tokens / heldBefore) : null);
     if (own) this.ownTraded(tr.user);
     if (!this.live) return;
+    if (Date.now() - tr.t < 30_000) this.onPrice(mint, tr.mcap);
     // a fresh buy only: the stream can repeat older trades after a reconnect
     if (copied && tr.buy && Date.now() - tr.t < 30_000) {
       const users = Object.keys(this.settings).filter((u) => this.settings[u].copied.includes(tr.user));

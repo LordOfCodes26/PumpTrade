@@ -249,6 +249,13 @@ details{margin-top:10px}summary{cursor:pointer;color:var(--accent);font-size:13p
     <label class="chk"><input type="checkbox" id="a-risk"> Skip risky tokens <span>(dev sold out, dumping, high dump risk)</span></label>
     <label class="chk"><input type="checkbox" id="a-cl"> Skip coins that fail the checklist <span>(dev sold out, bundle still holding &gt;5%, a wallet over 20%, dump risk 25%+)</span></label>
     <label>Min holders <span>Skip coins with fewer holders seen; 0 = off. On past copy trades 10 skipped 2 of 3 buys and cut the loss from −11% to −2.5%, but did not make it profitable</span><input id="a-hold" type="number" min="0" max="1000" step="1"></label></div></div>
+<div class="card"><div class="head"><h2>Exit rules</h2><span id="x-st" class="pill"></span></div>
+  <div class="faint" style="font-size:12.5px;margin:-4px 0 6px">For auto-buys of the wallets listed here only. Until the take profit, these rules are the only automatic sell (that wallet’s sells are not followed). After it, the rest follows Auto-sell or your own sell. New numbers apply to new buys.</div>
+  <div class="form"><label>Wallets <span>Copied wallets these rules apply to, one per line</span><textarea id="x-w" rows="2" spellcheck="false"></textarea></label>
+    <div class="pair"><label>Take profit at <span>Times your entry price</span><input id="x-x" type="number" min="1.01" step="0.1"></label>
+    <label>Sell at take profit <span>% of your position</span><input id="x-p" type="number" min="1" max="100" step="1"></label></div>
+    <label>Stop <span>Sell everything this % below entry, if take profit was not reached</span><input id="x-s" type="number" min="1" max="99" step="1" style="max-width:160px"></label>
+    <label class="chk"><input type="checkbox" id="x-e"> After the take profit, sell the rest if the price falls back to entry</label></div></div>
 <div class="card"><div class="head"><h2>Wallets</h2></div><div class="form">
   <label>My wallets <span>Public addresses, one per line</span><textarea id="s-w" rows="2" spellcheck="false"></textarea></label>
   <label>Wallets I copy <span>One per line</span><textarea id="s-c" rows="2" spellcheck="false"></textarea></label></div></div>
@@ -1061,6 +1068,10 @@ function fillSettings() {
   $("#a-risk").checked = me.trade.skipRisky;
   $("#a-cl").checked = me.trade.checklist;
   $("#a-hold").value = me.trade.minHolders;
+  const xr = me.trade.exitRule;
+  $("#x-w").value = xr.wallets.join("\\n"); $("#x-x").value = xr.tpX; $("#x-p").value = xr.tpPct; $("#x-s").value = xr.stopPct; $("#x-e").checked = !!xr.restAtEntry;
+  $("#x-st").className = "pill " + (xr.wallets.length ? "ok" : "");
+  $("#x-st").textContent = xr.wallets.length ? xr.wallets.length + " wallet" + (xr.wallets.length === 1 ? "" : "s") : "off";
   $("#a-today").textContent = "Today: " + me.trade.today.buys + " buy" + (me.trade.today.buys === 1 ? "" : "s") + " · " + sol(me.trade.today.spent) + " of " + me.trade.dailyCapSol + " SOL";
   $("#s-sl").value = me.trade.slippagePct;
   $("#s-tip").value = String(me.trade.senderTip || 0);
@@ -1069,7 +1080,8 @@ function fillSettings() {
 async function saveSettings(extra) {
   $("#setmsg").innerHTML = '<span class="mute">Saving…</span>';
   const r = await api("/api/settings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Object.assign({ wallets: $("#s-w").value, copied: $("#s-c").value, tgChatId: $("#s-t").value, gmgnKey: $("#s-g").value, tradeKey: $("#s-k").value, tradeExtraKeys: $("#s-xk").value, maxBuySol: +$("#s-mb").value, slippagePct: +$("#s-sl").value, senderTip: +$("#s-tip").value,
-    autoSol: +$("#a-sol").value, dailyCapSol: +$("#a-cap").value, skipRisky: $("#a-risk").checked, checklist: $("#a-cl").checked, minHolders: +$("#a-hold").value, followSells: $("#a-follow").checked }, extra)) });
+    autoSol: +$("#a-sol").value, dailyCapSol: +$("#a-cap").value, skipRisky: $("#a-risk").checked, checklist: $("#a-cl").checked, minHolders: +$("#a-hold").value, followSells: $("#a-follow").checked,
+    exitWallets: $("#x-w").value, exitTpX: +$("#x-x").value, exitTpPct: +$("#x-p").value, exitStopPct: +$("#x-s").value, exitRestAtEntry: $("#x-e").checked }, extra)) });
   if (r.error) {
     $("#setmsg").innerHTML = '<span class="pill high">' + esc(r.error) + "</span>";
     // nothing was saved: the switches go back to what is saved, and the wrong field gets the focus

@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { gmgnApi, GmgnError } from "../gmgn";
 import { MentionStream, streamEvents } from "../listener";
 import { log } from "../log";
+import { Exits } from "./exits";
 import { fetchTokenMetadata, type TokenMetadata } from "../metadata";
 import { tgCall } from "../notify";
 import { ammEventsFromLogs, fetchPoolMints, isPoolCreated, poolForMint, toTradeEvent } from "../pump/amm";
@@ -88,8 +89,19 @@ async function main(): Promise<void> {
   trader.onTraded = (wallet) => engine.ownTraded(wallet);
   // automatic sells: a copied wallet sold a token the user holds, so sell the same part of the user's bag
   const soldAll = new Map<string, number>(); // user + mint → when an automatic sell of the whole bag was sent
+  const exits = new Exits({
+    sell: (user, mint, pct) => trader.trade(user, "sell", mint, pct),
+    balance: (user, mint) => trader.balanceOf(user, mint),
+    quoteMcap: (mint, tokens) => trader.quoteMcap(mint, tokens),
+    holds: (user, mint) => engine.holds(user, mint),
+    isBusy: (user) => trader.isBusy(user),
+    notify: (user, level, mint, text, kind, coolMs) => engine.notify(user, level, mint, text, kind, coolMs),
+  });
+  engine.onPrice = (mint, mcap) => exits.onPrice(mint, mcap);
+  setInterval(() => void exits.tick().catch((e) => log.warn(`web: exit rules: ${e.message}`)), 3_000).unref();
   engine.onCopiedSell = (user, mint, tr, share) => {
     if (!trader.followsSells(user)) return;
+    if (exits.blocksFollow(user, mint)) return engine.notify(user, "warn", mint, `copied wallet ${tr.user.slice(0, 4)}… sold; not following, your exit rules decide until the take-profit`, `exit-nofollow:${mint}`, 10 * 60_000);
     // two copied wallets selling the same token at once would send two whole-bag sells; the second fails on chain
     if (Date.now() - (soldAll.get(`${user} ${mint}`) ?? 0) < 60_000) return;
     const lead = `copied wallet ${tr.user.slice(0, 4)}… sold ${share !== null ? `${Math.round(share * 100)}% of its bag` : `${tr.sol.toFixed(2)} SOL`}`;
@@ -115,6 +127,9 @@ async function main(): Promise<void> {
         const lead = `copied wallet ${tr.user.slice(0, 4)}… bought ${tr.sol.toFixed(2)} SOL`;
         if ("result" in r) {
           const x = r.result;
+          const rule = trader.exitRuleFor(user, tr.user);
+          // also when not confirmed in time: it may still have landed, and then it needs its stop
+          if (rule && x.signature) void exits.open(user, mint, tr.user, x.sol ?? 0, rule).catch((e) => engine.notify(user, "high", mint, `exit rules NOT on for this token (${e.message}). Sell by hand.`));
           if (x.ok) engine.notify(user, "ok", mint, `auto-bought for ${x.sol} SOL (${lead}; sent in ${x.sendMs} ms via ${x.route})`);
           // the same failure (e.g. not enough SOL) is said once per 10 min, not for every copied buy
           else if (x.signature) engine.notify(user, "high", mint, `auto-buy not confirmed: ${x.error} (tx ${x.signature.slice(0, 8)}…)`);
@@ -362,6 +377,12 @@ async function main(): Promise<void> {
         if (j.senderTip !== undefined && !SENDER_TIPS.includes(senderTip)) return send(res, 400, { error: "Unknown Sender tip" });
         if (j.autoSol !== undefined && !(autoSol > 0 && autoSol <= (j.maxBuySol !== undefined ? maxBuySol : trader.info(user).maxBuySol))) return send(res, 400, { error: "SOL per auto-buy must be above 0 and at most your max per buy" });
         if (j.dailyCapSol !== undefined && !(dailyCapSol > 0 && dailyCapSol <= 100)) return send(res, 400, { error: "Daily cap is between 0 and 100 SOL" });
+        const exitWallets = j.exitWallets !== undefined ? [...new Set(String(j.exitWallets).split(/\s+/).filter(Boolean))] : null;
+        if (exitWallets?.some((w) => !isAddress(w))) return send(res, 400, { error: "Exit rules: one wallet address per line", field: "x-w" });
+        const tpX = Number(j.exitTpX), tpPct = Number(j.exitTpPct), stopPct = Number(j.exitStopPct);
+        if (exitWallets && !(tpX > 1 && tpX <= 1000)) return send(res, 400, { error: "Take profit is a multiple above 1, like 2", field: "x-x" });
+        if (exitWallets && !(tpPct >= 1 && tpPct <= 100)) return send(res, 400, { error: "Sell at take profit is 1 to 100%", field: "x-p" });
+        if (exitWallets && !(stopPct >= 1 && stopPct <= 99)) return send(res, 400, { error: "Stop is 1 to 99% below entry", field: "x-s" });
         const minHolders = Number(j.minHolders);
         if (j.minHolders !== undefined && !(Number.isInteger(minHolders) && minHolders >= 0 && minHolders <= 1000)) return send(res, 400, { error: "Min holders is a whole number from 0 to 1000", field: "a-hold" });
         let warning = "";
@@ -386,7 +407,7 @@ async function main(): Promise<void> {
         if (j.tradeRemove === true) trader.set(user, { key: null });
         else trader.set(user, { key: kp ?? undefined, extraKeys: extraKps.length ? extraKps : j.tradeExtraRemove === true ? [] : undefined, maxBuySol: j.maxBuySol !== undefined ? maxBuySol : undefined, slippagePct: j.slippagePct !== undefined ? slippagePct : undefined, enabled: typeof j.tradeEnabled === "boolean" ? j.tradeEnabled : undefined,
           auto: typeof j.auto === "boolean" ? j.auto : undefined, followSells: typeof j.followSells === "boolean" ? j.followSells : undefined, skipRisky: typeof j.skipRisky === "boolean" ? j.skipRisky : undefined,
-          checklist: typeof j.checklist === "boolean" ? j.checklist : undefined, minHolders: j.minHolders !== undefined ? minHolders : undefined,
+          checklist: typeof j.checklist === "boolean" ? j.checklist : undefined, minHolders: j.minHolders !== undefined ? minHolders : undefined, exitRule: exitWallets ? { wallets: exitWallets, tpX, tpPct, stopPct, restAtEntry: j.exitRestAtEntry === true } : undefined,
           autoSol: j.autoSol !== undefined ? autoSol : undefined, senderTip: j.senderTip !== undefined ? senderTip : undefined, dailyCapSol: j.dailyCapSol !== undefined ? dailyCapSol : undefined });
         if (wasAuto !== trader.autoOn(user)) log.info(`web: ${user} turned auto-buy ${wasAuto ? "off" : "on"}`);
         if (wasFollow !== trader.followsSells(user)) log.info(`web: ${user} turned follow sells ${wasFollow ? "off" : "on"}`);

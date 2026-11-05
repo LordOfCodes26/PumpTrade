@@ -16,6 +16,7 @@ import { appendFileSync, chmodSync, existsSync, readFileSync, writeFileSync } fr
 import type { Summary } from "../checker/tokens";
 import { autoSkipReason } from "../checklist";
 import { log } from "../log";
+import { DEFAULT_EXIT, type ExitRule } from "./exits";
 
 const FILE = "data/web/trade.json";
 const TRADE_LOG = "data/web/trades.jsonl";
@@ -46,8 +47,9 @@ export interface TradeConf {
   checklist?: boolean; minHolders?: number; // auto-buy: skip coins failing src/checklist.ts (minHolders 0 = off)
   followSells?: boolean; // sell when a copied wallet sells
   extraKeys?: string[]; // more wallets (base58 keys) that join a multi-wallet buy
+  exitRule?: ExitRule; // automatic take-profit and stop on auto-buys of these copied wallets (src/web/exits.ts)
 }
-export interface AutoChange { auto?: boolean; autoSol?: number; dailyCapSol?: number; skipRisky?: boolean; followSells?: boolean; checklist?: boolean; minHolders?: number }
+export interface AutoChange { auto?: boolean; autoSol?: number; dailyCapSol?: number; skipRisky?: boolean; followSells?: boolean; checklist?: boolean; minHolders?: number; exitRule?: ExitRule }
 interface AutoState { day: string; spent: number; buys: number; mints: Record<string, number> } // mint -> when bought
 export interface Quote { side: "buy" | "sell"; mint: string; inAmount: string; outAmount: string; minOut: string; impactPct: number; route: string; tokens?: string; jup: any }
 export interface TradeResult {
@@ -109,7 +111,7 @@ export class Trader {
     const a = this.autoOf(user);
     const auto = { auto: c?.auto ?? DEFAULT_AUTO.auto, autoSol: c?.autoSol ?? DEFAULT_AUTO.autoSol, dailyCapSol: c?.dailyCapSol ?? DEFAULT_AUTO.dailyCapSol,
       skipRisky: c?.skipRisky ?? DEFAULT_AUTO.skipRisky, followSells: c?.followSells ?? DEFAULT_AUTO.followSells,
-      checklist: c?.checklist ?? DEFAULT_AUTO.checklist, minHolders: c?.minHolders ?? DEFAULT_AUTO.minHolders, today: { spent: +a.spent.toFixed(4), buys: a.buys } };
+      checklist: c?.checklist ?? DEFAULT_AUTO.checklist, minHolders: c?.minHolders ?? DEFAULT_AUTO.minHolders, exitRule: c?.exitRule ?? DEFAULT_EXIT, today: { spent: +a.spent.toFixed(4), buys: a.buys } };
     const extraWallets = this.keypairs(user).slice(1).map((k) => k.publicKey.toBase58());
     return c ? { wallet: this.keypair(user)!.publicKey.toBase58(), extraWallets, enabled: c.enabled !== false, maxBuySol: c.maxBuySol, slippagePct: c.slippagePct, senderTip: c.senderTip ?? 0, ...auto }
       : { wallet: null, extraWallets, enabled: false, ...DEFAULT_LIMITS, senderTip: 0, ...auto };
@@ -137,7 +139,7 @@ export class Trader {
       if (change.slippagePct !== undefined) c.slippagePct = change.slippagePct;
       if (change.enabled !== undefined) c.enabled = change.enabled;
       if (change.senderTip !== undefined) c.senderTip = change.senderTip;
-      for (const k of ["auto", "autoSol", "dailyCapSol", "skipRisky", "followSells", "checklist", "minHolders"] as const) if (change[k] !== undefined) (c as any)[k] = change[k];
+      for (const k of ["auto", "autoSol", "dailyCapSol", "skipRisky", "followSells", "checklist", "minHolders", "exitRule"] as const) if (change[k] !== undefined) (c as any)[k] = change[k];
       this.conf[user] = c;
     }
     writeFileSync(FILE, JSON.stringify(this.conf, null, 2), { mode: 0o600 });
@@ -165,6 +167,29 @@ export class Trader {
   followsSells(user: string): boolean {
     const c = this.conf[user];
     return !!c && c.enabled !== false && !!c.followSells;
+  }
+
+  /** The exit rule for tokens auto-bought because this copied wallet bought; null when it has none. */
+  exitRuleFor(user: string, leader: string): ExitRule | null {
+    const r = this.conf[user]?.exitRule;
+    return r?.wallets.includes(leader) ? r : null;
+  }
+
+  /** How many tokens of this mint the trading wallet holds (base units). */
+  async balanceOf(user: string, mint: string): Promise<bigint> {
+    const kp = this.keypair(user);
+    if (!kp) throw new Error("No trading wallet");
+    return this.tokenBalance(kp.publicKey.toBase58(), mint);
+  }
+
+  /** The market cap (SOL) implied by what selling these tokens would give, from Jupiter; null: no route now. */
+  async quoteMcap(mint: string, tokens: bigint): Promise<number | null> {
+    if (!tokens) return null;
+    const q = new URLSearchParams({ inputMint: mint, outputMint: WSOL, amount: tokens.toString(), slippageBps: "2000", restrictIntermediateTokens: "true" });
+    const res = await fetch(`${JUP}/quote?${q}`, { signal: AbortSignal.timeout(10_000) });
+    const j: any = await res.json().catch(() => ({}));
+    if (!res.ok || j.error || !j.outAmount) return null;
+    return Number(j.outAmount) / 1e9 / (Number(tokens) / 1e15);
   }
 
   isBusy(user: string): boolean {
