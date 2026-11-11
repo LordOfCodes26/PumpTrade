@@ -589,7 +589,8 @@ function tokRow(t, held) {
     : "bought " + sol(p.buySol, 2) + " SOL · held " + ((t.lastT - t.firstT) < 60000 ? Math.round((t.lastT - t.firstT) / 1000) + "s" : dur((t.lastT - t.firstT) / 1000)) + " · ended " + ago(t.lastT) + " ago";
   const res = held ? "" : p.pnlSol >= 0 ? '<span class="res win">WIN</span>' : '<span class="res loss">LOSS</span>';
   return '<div class="trow' + (held ? "" : " s") + '"><div class="tn">' + res + ext(tokUrl(t.mint), "<b>" + esc(t.symbol) + '</b> <span class="faint">' + esc((t.name || "").slice(0, 28)) + "</span>", "toklink") +
-    '<div class="sub">' + sub + '</div></div><div class="tp">' + pnl + "</div>" + (held ? '<div class="tc">' + bigBtn(t) + checkPill(t) + "</div>" : "") + "</div>";
+    '<div class="sub">' + sub + '</div></div><div class="tp">' + pnl + "</div>" + (held ? '<div class="tc">' + bigBtn(t) + checkPill(t) +
+      (canTrade() ? '<button class="btn sm buymore" data-buyask="' + esc(t.mint) + '" data-sym="' + esc(t.symbol || "") + '" title="Buy this token yourself (you choose the amount and confirm)">Buy</button>' : "") + "</div>" : "") + "</div>";
 }
 function bigBtn(t) {
   const b = t.big || { n: 0, smart: 0 };
