@@ -16,7 +16,7 @@ import { appendFileSync, chmodSync, existsSync, readFileSync, writeFileSync } fr
 import type { Summary } from "../checker/tokens";
 import { autoSkipReason } from "../checklist";
 import { log } from "../log";
-import { DEFAULT_EXIT, type ExitRule } from "./exits";
+import { normRule, ruleActive, type ExitRule } from "./exits";
 
 const FILE = "data/web/trade.json";
 const TRADE_LOG = "data/web/trades.jsonl";
@@ -111,7 +111,7 @@ export class Trader {
     const a = this.autoOf(user);
     const auto = { auto: c?.auto ?? DEFAULT_AUTO.auto, autoSol: c?.autoSol ?? DEFAULT_AUTO.autoSol, dailyCapSol: c?.dailyCapSol ?? DEFAULT_AUTO.dailyCapSol,
       skipRisky: c?.skipRisky ?? DEFAULT_AUTO.skipRisky, followSells: c?.followSells ?? DEFAULT_AUTO.followSells,
-      checklist: c?.checklist ?? DEFAULT_AUTO.checklist, minHolders: c?.minHolders ?? DEFAULT_AUTO.minHolders, exitRule: c?.exitRule ?? DEFAULT_EXIT, today: { spent: +a.spent.toFixed(4), buys: a.buys } };
+      checklist: c?.checklist ?? DEFAULT_AUTO.checklist, minHolders: c?.minHolders ?? DEFAULT_AUTO.minHolders, exitRule: normRule(c?.exitRule), today: { spent: +a.spent.toFixed(4), buys: a.buys } };
     const extraWallets = this.keypairs(user).slice(1).map((k) => k.publicKey.toBase58());
     return c ? { wallet: this.keypair(user)!.publicKey.toBase58(), extraWallets, enabled: c.enabled !== false, maxBuySol: c.maxBuySol, slippagePct: c.slippagePct, senderTip: c.senderTip ?? 0, ...auto }
       : { wallet: null, extraWallets, enabled: false, ...DEFAULT_LIMITS, senderTip: 0, ...auto };
@@ -169,10 +169,10 @@ export class Trader {
     return !!c && c.enabled !== false && !!c.followSells;
   }
 
-  /** The exit rule for tokens auto-bought because this copied wallet bought; null when it has none. */
+  /** The exit rule for tokens auto-bought because this copied wallet bought; null when it has none or the rule sells nothing. */
   exitRuleFor(user: string, leader: string): ExitRule | null {
-    const r = this.conf[user]?.exitRule;
-    return r?.wallets.includes(leader) ? r : null;
+    const r = normRule(this.conf[user]?.exitRule);
+    return r.wallets.includes(leader) && ruleActive(r) ? r : null;
   }
 
   /** How many tokens of this mint the trading wallet holds (base units). */

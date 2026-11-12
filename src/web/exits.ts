@@ -1,22 +1,33 @@
-// Exit rules for auto-bought tokens of chosen copied wallets. Until the take-profit fires, these rules are the
-// only automatic exit: sell tpPct% once the price reaches tpX times our entry, or everything once it is stopPct%
-// below it. After the take-profit the rest follows the copied wallet's sells (Auto-sell) or a sell by hand, and,
-// with restAtEntry, is sold if the price falls back to our entry. A rule that fired stays fired until its sell is
-// done, even if the price recovers.
+// Exit rules for auto-bought tokens of chosen copied wallets. Any part can be left out.
+// - Take-profit steps: sell pct% of the position bought (not of what is left) when the price reaches x times our entry.
+// - Stop: sell everything stopPct% below entry, while no step has been sold yet (0: no stop).
+// - restAtEntry: after the first step, sell what is left if the price falls back to entry.
+// With a stop, the copied wallet's sells are ignored until the first step; otherwise they are followed as usual
+// (Auto-sell). A rule that fired stays fired until its sell is done, even if the price recovers.
 // Prices come from the live trades of the token, with a Jupiter quote as a check on tokens the stream is quiet on.
 // Positions are saved in data/web/exits.json, so a restart keeps watching them.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { log } from "../log";
 
-export interface ExitRule { wallets: string[]; tpX: number; tpPct: number; stopPct: number; restAtEntry?: boolean }
-export const DEFAULT_EXIT: ExitRule = { wallets: [], tpX: 2, tpPct: 60, stopPct: 20, restAtEntry: true };
+export interface ExitStep { x: number; pct: number }
+export interface ExitRule { wallets: string[]; steps: ExitStep[]; stopPct: number; restAtEntry?: boolean }
+export const DEFAULT_EXIT: ExitRule = { wallets: [], steps: [], stopPct: 0, restAtEntry: false };
+
+/** A saved rule, including the older form with one take profit (tpX, tpPct). */
+export function normRule(r: any): ExitRule {
+  const steps: ExitStep[] = r?.steps ?? (r?.tpX ? [{ x: r.tpX, pct: r.tpPct }] : []);
+  return { wallets: r?.wallets ?? [], steps: [...steps].sort((a, b) => a.x - b.x), stopPct: r?.stopPct ?? 0, restAtEntry: !!r?.restAtEntry };
+}
+
+/** Does this rule ever sell anything? */
+export const ruleActive = (r: ExitRule) => r.steps.length > 0 || r.stopPct > 0;
 
 export interface ExitPos {
   user: string; mint: string; leader: string; at: number;
   entryMcap: number; // market cap in SOL at the price we paid, buy fees included
   tokens: string; // base units, for the Jupiter check
-  tpX: number; tpPct: number; stopPct: number; // the rule when bought: changing Settings does not move open positions
-  restAtEntry?: boolean; tpDone?: boolean; // tpDone: the take profit was sold, only the rest is left
+  steps: ExitStep[]; stopPct: number; restAtEntry?: boolean; // the rule when bought: changing Settings does not move open positions
+  next: number; // the next step to sell; above 0 means a take profit was sold
   pending?: "tp" | "stop" | "entry"; lastPrice?: number;
 }
 
@@ -47,7 +58,11 @@ export class Exits {
   constructor(private d: ExitDeps) {
     this.file = d.file === undefined ? FILE : d.file;
     this.wait = d.wait ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
-    if (this.file && existsSync(this.file)) for (const p of JSON.parse(readFileSync(this.file, "utf8")) as ExitPos[]) this.list.set(`${p.user} ${p.mint}`, p);
+    if (this.file && existsSync(this.file)) for (const x of JSON.parse(readFileSync(this.file, "utf8")) as any[]) {
+      // saved before take-profit steps: one step, sold or not
+      const p: ExitPos = x.steps ? x : { ...x, steps: x.tpX ? [{ x: x.tpX, pct: x.tpPct }] : [], next: x.tpDone ? 1 : 0 };
+      this.list.set(`${p.user} ${p.mint}`, p);
+    }
   }
 
   private save(): void {
@@ -58,10 +73,10 @@ export class Exits {
     return [...this.list.values()].filter((p) => !user || p.user === user);
   }
 
-  /** Should a copied wallet's sell be ignored for this token? Yes until the take-profit is done. */
+  /** Should a copied wallet's sell be ignored for this token? Yes while a stop protects it, until the first take profit. */
   blocksFollow(user: string, mint: string): boolean {
     const p = this.list.get(`${user} ${mint}`);
-    return !!p && !p.tpDone;
+    return !!p && p.next === 0 && p.stopPct > 0;
   }
 
   /** A buy was sent: start watching once the tokens are in the wallet. Entry = the SOL spent over the tokens received. */
@@ -74,10 +89,13 @@ export class Exits {
     }
     if (!tokens) return; // an unconfirmed buy that never landed
     const entryMcap = sol / (Number(tokens) / 1e15);
-    const p: ExitPos = { user, mint, leader, at: Date.now(), entryMcap, tokens: tokens.toString(), tpX: rule.tpX, tpPct: rule.tpPct, stopPct: rule.stopPct, restAtEntry: rule.restAtEntry };
+    const p: ExitPos = { user, mint, leader, at: Date.now(), entryMcap, tokens: tokens.toString(), steps: rule.steps, stopPct: rule.stopPct, restAtEntry: rule.restAtEntry, next: 0 };
     this.list.set(`${user} ${mint}`, p);
     this.save();
-    this.d.notify(user, "ok", mint, `exit rules on: sell ${rule.tpPct}% at ${rule.tpX}x (${(entryMcap * rule.tpX).toFixed(0)} SOL mcap), sell all at -${rule.stopPct}% (${(entryMcap * (1 - rule.stopPct / 100)).toFixed(1)} SOL mcap)${rule.restAtEntry ? "; after the take profit, the rest is sold if the price falls back to entry" : ""}`);
+    const parts = rule.steps.map((x) => `sell ${x.pct}% at ${x.x}x (${(entryMcap * x.x).toFixed(0)} SOL mcap)`);
+    if (rule.stopPct > 0) parts.push(`sell all at -${rule.stopPct}% (${(entryMcap * (1 - rule.stopPct / 100)).toFixed(1)} SOL mcap)`);
+    if (rule.restAtEntry && rule.steps.length) parts.push("after a take profit, the rest is sold if the price falls back to entry");
+    this.d.notify(user, "ok", mint, `exit rules on: ${parts.join("; ")}`);
   }
 
   /** A new price for a token (market cap in SOL). */
@@ -90,11 +108,10 @@ export class Exits {
   private check(p: ExitPos, mcap: number): void {
     p.lastPrice = mcap;
     if (!p.pending) {
-      if (p.tpDone) {
-        if (mcap > p.entryMcap) return;
-        p.pending = "entry";
-      } else if (mcap >= p.entryMcap * p.tpX) p.pending = "tp";
-      else if (mcap <= p.entryMcap * (1 - p.stopPct / 100)) p.pending = "stop";
+      const step = p.steps[p.next];
+      if (step && mcap >= p.entryMcap * step.x) p.pending = "tp";
+      else if (p.next > 0 && p.restAtEntry && mcap <= p.entryMcap) p.pending = "entry";
+      else if (p.next === 0 && p.stopPct > 0 && mcap <= p.entryMcap * (1 - p.stopPct / 100)) p.pending = "stop";
       else return;
       this.save();
     }
@@ -109,8 +126,12 @@ export class Exits {
     if (r && Date.now() < r.at) return;
     this.sending.add(key);
     const kind = p.pending;
-    const pct = kind === "tp" ? p.tpPct : 100;
-    const what = kind === "stop" ? `stop -${p.stopPct}%` : kind === "entry" ? "back at entry" : `take profit ${p.tpX}x`;
+    const step = p.steps[p.next];
+    const soldPct = p.steps.slice(0, p.next).reduce((a, x) => a + x.pct, 0);
+    // a step is a share of the position bought, a sell a share of what is left
+    const share = kind === "tp" ? step.pct : 100 - soldPct;
+    const pct = kind === "tp" ? Math.min(100, +((100 * step.pct) / (100 - soldPct)).toFixed(2)) : 100;
+    const what = kind === "stop" ? `stop -${p.stopPct}%` : kind === "entry" ? "back at entry" : `take profit ${step.x}x`;
     try {
       const before = await this.d.balance(p.user, p.mint);
       if (!before) return this.close(p); // sold by hand
@@ -123,16 +144,18 @@ export class Exits {
         done = (await this.d.balance(p.user, p.mint).catch(() => before)) < before;
       }
       if (done) {
-        this.d.notify(p.user, "ok", p.mint, `${what}: sold ${pct}%${x.sol !== null ? ` for ${x.sol} SOL` : ""}${kind === "tp" ? `; the other ${100 - pct}% now follows the copied wallet or your own sell${p.restAtEntry ? ", and is sold if the price falls back to entry" : ""}` : ""}`);
-        if (kind === "tp" && p.restAtEntry && pct < 100) {
-          // stays on the list for its second stop; a new balance read could lag, and only sizes the Jupiter check
-          p.tpDone = true;
-          p.pending = undefined;
-          p.tokens = ((before * BigInt(100 - pct)) / 100n).toString();
-          this.retry.delete(key);
-          return this.save();
-        }
-        return this.close(p);
+        const more = kind === "tp" && pct < 100 && (p.next + 1 < p.steps.length || p.restAtEntry);
+        const left = kind === "tp" ? 100 - soldPct - step.pct : 0;
+        this.d.notify(p.user, "ok", p.mint, `${what}: sold ${share}% of the position${x.sol !== null ? ` for ${x.sol} SOL` : ""}${left > 0 ? `; ${left}% left, which follows the copied wallet or your own sell${more ? " and the rules still open" : ""}` : ""}`);
+        if (!more) return this.close(p);
+        p.next++;
+        p.pending = undefined;
+        p.tokens = ((before * BigInt(Math.round((100 - pct) * 100))) / 10_000n).toString(); // only sizes the Jupiter check
+        this.retry.delete(key);
+        this.save();
+        // the price may already be past the next step: go on without waiting for a new trade
+        if (p.lastPrice !== undefined) setTimeout(() => this.check(p, p.lastPrice!), 0);
+        return;
       }
       const n = (r?.n ?? 0) + 1;
       this.retry.set(key, { n, at: Date.now() + Math.min(60_000, 2_000 * 2 ** (n - 1)) });

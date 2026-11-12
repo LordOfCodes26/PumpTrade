@@ -315,6 +315,57 @@ export interface Summary {
   watchedSince: number;
   launchSeen: boolean; // holders, dev and bundle are only known when we saw the launch
   live: boolean; // false for a migrated token whose pool we do not follow: price and flows are stale
+  stairs: Stairs;
+}
+
+/** "Staircase" pump in the last hour: steps where one big buy and 3+ other wallets buy in the same moment on a quiet token. */
+export interface Stairs {
+  steps: { t: number; lead: string; leadSol: number; buyers: number; from: number; to: number }[];
+  wallets: number; // distinct buyers across the steps ("the group")
+  holdPct: number; // % of supply the group still holds (from the trades we saw)
+  sold: number; // group wallets that sold after their step buy
+  leadsSold: number; // step leaders (the big buyer of each step) that sold since
+  lastSellT: number | null; // latest sell by a group wallet
+}
+
+/** Step rule from the staircase lab (python/staircase.py): after <= 2 trades in 2 min, a burst starting with a buy
+ * (token age >= 60 s) and running until a 15 s gap (max 60 s) with >= 4 buyers, >= 1.5 SOL bought and price up >= 8%. */
+export function stairsOf(tok: Token, now: number): Stairs {
+  const tr = tok.recent.filter((x) => x.t > now - RECENT_MS);
+  const start = tok.launch?.t ?? tok.firstSeen;
+  const steps: Stairs["steps"] = [];
+  const joined = new Map<string, number>(); // group wallet -> time of its first step buy
+  for (let a = 0; a < tr.length; a++) {
+    const x = tr[a];
+    if (!x.buy || x.t - start < 60_000) continue;
+    let before = 0;
+    for (let q = a - 1; q >= 0 && tr[q].t >= x.t - 120_000; q--) before++;
+    if (before > 2) continue;
+    let e = a;
+    while (e + 1 < tr.length && tr[e + 1].t - tr[e].t <= 15_000 && tr[e + 1].t <= x.t + 60_000) e++;
+    const buys = tr.slice(a, e + 1).filter((y) => y.buy);
+    const buyers = new Set(buys.map((y) => y.user));
+    if (buyers.size < 4 || buys.reduce((s, y) => s + y.sol, 0) < 1.5) continue;
+    const from = a > 0 ? tr[a - 1].mcap : (tok.before ?? x.mcap);
+    const to = tr[e].mcap;
+    if (to / from < 1.08) continue;
+    const lead = buys.reduce((m, y) => (y.sol > m.sol ? y : m));
+    steps.push({ t: x.t, lead: lead.user, leadSol: lead.sol, buyers: buyers.size, from, to });
+    for (const w of buyers) if (!joined.has(w)) joined.set(w, x.t);
+    a = e;
+  }
+  const sellers = new Set<string>(), leads = new Set(steps.map((s) => s.lead)), leadSellers = new Set<string>();
+  let lastSellT: number | null = null;
+  for (const x of tr) {
+    const j = joined.get(x.user);
+    if (x.buy || j === undefined || x.t <= j) continue;
+    sellers.add(x.user);
+    if (leads.has(x.user)) leadSellers.add(x.user);
+    lastSellT = x.t;
+  }
+  let held = 0;
+  for (const w of joined.keys()) held += tok.balances.get(w) ?? 0;
+  return { steps, wallets: joined.size, holdPct: pct(held), sold: sellers.size, leadsSold: leadSellers.size, lastSellT };
 }
 
 const pct = (units: number) => (units / SUPPLY) * 100;
@@ -413,5 +464,6 @@ export function summarize(tok: Token, smart: SmartWallets, now: number, live = t
     watchedSince: tok.firstSeen,
     launchSeen: l !== null,
     live: live || !tok.migrated,
+    stairs: stairsOf(tok, now),
   };
 }

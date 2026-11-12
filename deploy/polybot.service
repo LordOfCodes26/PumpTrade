@@ -1,0 +1,22 @@
+# systemd unit for the Polymarket BTC 5-minute recorder and PAPER bot. Public data only: no wallet, no orders.
+# Data and log are in data/poly/. Telegram settings come from the main .env.
+# Install: sudo cp deploy/polybot.service /etc/systemd/system/ && sudo systemctl daemon-reload
+#          && sudo systemctl enable --now polybot
+[Unit]
+Description=Polymarket BTC 5m recorder and paper bot
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/PumpBot/data/poly
+ExecStart=/usr/bin/node --require /root/PumpBot/node_modules/tsx/dist/preflight.cjs --import file:///root/PumpBot/node_modules/tsx/dist/loader.mjs /root/PumpBot/src/poly/main.ts
+Restart=always
+RestartSec=10
+KillSignal=SIGTERM
+TimeoutStopSec=15
+StandardOutput=append:/root/PumpBot/data/poly/bot.log
+StandardError=append:/root/PumpBot/data/poly/bot.log
+
+[Install]
+WantedBy=multi-user.target

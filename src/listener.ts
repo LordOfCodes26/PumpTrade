@@ -23,7 +23,7 @@ export function streamEvents(wsUrl: string, onEvent: (sig: string, ev: PumpEvent
     const ping = setInterval(() => {
       if (!alive) return ws.terminate(); // no pong since last ping
       alive = false;
-      ws.ping();
+      if (ws.readyState === WebSocket.OPEN) ws.ping(); // ping() throws while CONNECTING
     }, 20_000);
 
     ws.on("pong", () => (alive = true));
@@ -119,7 +119,7 @@ export class MentionStream {
     const ping = setInterval(() => {
       if (!alive) return ws.terminate();
       alive = false;
-      ws.ping();
+      if (ws.readyState === WebSocket.OPEN) ws.ping(); // ping() throws while CONNECTING
     }, 20_000);
     ws.on("pong", () => (alive = true));
     ws.on("open", () => {

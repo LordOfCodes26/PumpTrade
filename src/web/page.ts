@@ -250,12 +250,12 @@ details{margin-top:10px}summary{cursor:pointer;color:var(--accent);font-size:13p
     <label class="chk"><input type="checkbox" id="a-cl"> Skip coins that fail the checklist <span>(dev sold out, bundle still holding &gt;5%, a wallet over 20%, dump risk 25%+)</span></label>
     <label>Min holders <span>Skip coins with fewer holders seen; 0 = off. On past copy trades 10 skipped 2 of 3 buys and cut the loss from −11% to −2.5%, but did not make it profitable</span><input id="a-hold" type="number" min="0" max="1000" step="1"></label></div></div>
 <div class="card"><div class="head"><h2>Exit rules</h2><span id="x-st" class="pill"></span></div>
-  <div class="faint" style="font-size:12.5px;margin:-4px 0 6px">For auto-buys of the wallets listed here only. Until the take profit, these rules are the only automatic sell (that wallet’s sells are not followed). After it, the rest follows Auto-sell or your own sell. New numbers apply to new buys.</div>
+  <div class="faint" style="font-size:12.5px;margin:-4px 0 6px">For auto-buys of the wallets listed here only. Every rule is optional: with no steps and no stop, nothing is sold by these rules. While a stop is on, that wallet’s sells are not followed until the first take profit; otherwise Auto-sell works as usual. New rules apply to new buys.</div>
   <div class="form"><label>Wallets <span>Copied wallets these rules apply to, one per line</span><textarea id="x-w" rows="2" spellcheck="false"></textarea></label>
-    <div class="pair"><label>Take profit at <span>Times your entry price</span><input id="x-x" type="number" min="1.01" step="0.1"></label>
-    <label>Sell at take profit <span>% of your position</span><input id="x-p" type="number" min="1" max="100" step="1"></label></div>
-    <label>Stop <span>Sell everything this % below entry, if take profit was not reached</span><input id="x-s" type="number" min="1" max="99" step="1" style="max-width:160px"></label>
-    <label class="chk"><input type="checkbox" id="x-e"> After the take profit, sell the rest if the price falls back to entry</label></div></div>
+    <div><div style="font-weight:600;font-size:13px">Take profit steps</div><div class="faint" style="font-size:12.5px;margin:2px 0 8px">Each step sells this % of the position you bought, at that multiple of your entry price. None = no take profit.</div>
+      <div id="x-steps"></div><button type="button" id="x-add" class="btn ghost sm">Add step</button></div>
+    <label>Stop <span>Sell everything this % below entry, while no take profit was sold. 0 = no stop</span><input id="x-s" type="number" min="0" max="99" step="1" style="max-width:160px"></label>
+    <label class="chk"><input type="checkbox" id="x-e"> After a take profit, sell the rest if the price falls back to entry</label></div></div>
 <div class="card"><div class="head"><h2>Wallets</h2></div><div class="form">
   <label>My wallets <span>Public addresses, one per line</span><textarea id="s-w" rows="2" spellcheck="false"></textarea></label>
   <label>Wallets I copy <span>One per line</span><textarea id="s-c" rows="2" spellcheck="false"></textarea></label></div></div>
@@ -874,7 +874,9 @@ async function check(mint, el = $("#chk")) {
     st("Dev", s.dev ? "holds " + s.dev.holdPct.toFixed(1) + "% · sold " + sol(s.dev.soldSol, 2) : '<span class="faint">launch not seen</span>') +
     st("Bundles", s.bundle ? s.bundle.wallets + " · " + s.bundle.launchPct.toFixed(0) + "% → " + s.bundle.holdPct.toFixed(0) + "%" : '<span class="faint">launch not seen</span>') +
     st("Smart wallets", s.smart.holding + " hold · " + s.smart.sold1h + " sold") + st("Age", s.ageMs == null ? "—" : dur(s.ageMs / 1000)) +
-    st("Dump risk 5m", s.dumpRisk == null ? '<span class="faint">only for new curve tokens</span>' : '<span class="' + (s.dumpRisk >= 0.25 ? "down" : "") + '">' + Math.round(s.dumpRisk * 100) + "%</span> <span class=faint>(typical at this size " + (s.mcap >= 60 ? 40 : s.mcap >= 45 ? 7 : 1) + "%)</span>") + "</div>" +
+    st("Dump risk 5m", s.dumpRisk == null ? '<span class="faint">only for new curve tokens</span>' : '<span class="' + (s.dumpRisk >= 0.25 ? "down" : "") + '">' + Math.round(s.dumpRisk * 100) + "%</span> <span class=faint>(typical at this size " + (s.mcap >= 60 ? 40 : s.mcap >= 45 ? 7 : 1) + "%)</span>") +
+    st("Staircase 1h", !s.stairs || !s.stairs.steps.length ? '<span class="faint">no steps</span>' : '<span class="' + (s.stairs.leadsSold || s.stairs.sold >= 2 ? "down" : "warnc") + '" title="' + esc(s.stairs.steps.map((x) => ago(x.t) + " ago: " + short(x.lead) + " " + sol(x.leadSol, 2) + " SOL + " + (x.buyers - 1) + " wallets, " + usd(x.from) + " → " + usd(x.to)).join("\\n")) + '">' +
+      s.stairs.steps.length + " step" + (s.stairs.steps.length > 1 ? "s" : "") + " · " + s.stairs.wallets + " wallets hold " + s.stairs.holdPct.toFixed(1) + "% · " + s.stairs.sold + " sold" + (s.stairs.leadsSold ? " (whale!)" : "") + "</span>") + "</div>" +
     chartBox(d.mint) + '<div class="twocol"><div class="mini"><h3>Recent trades</h3><div class="feed" data-feed></div></div><div class="mini"><h3>Top holders</h3>' + holdersTable(d.holders) + "</div></div>" + buyRow(d.mint) + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">' + sellBtns(d.mint) + "</div>" + noteRow(d.mint);
   startChart(el);
 }
@@ -1070,19 +1072,33 @@ function fillSettings() {
   $("#a-cl").checked = me.trade.checklist;
   $("#a-hold").value = me.trade.minHolders;
   const xr = me.trade.exitRule;
-  $("#x-w").value = xr.wallets.join("\\n"); $("#x-x").value = xr.tpX; $("#x-p").value = xr.tpPct; $("#x-s").value = xr.stopPct; $("#x-e").checked = !!xr.restAtEntry;
-  $("#x-st").className = "pill " + (xr.wallets.length ? "ok" : "");
-  $("#x-st").textContent = xr.wallets.length ? xr.wallets.length + " wallet" + (xr.wallets.length === 1 ? "" : "s") : "off";
+  $("#x-w").value = xr.wallets.join("\\n"); $("#x-steps").innerHTML = ""; xr.steps.forEach((x) => addExitStep(x.x, x.pct)); $("#x-s").value = xr.stopPct; $("#x-e").checked = !!xr.restAtEntry;
+  const xOn = xr.wallets.length && (xr.steps.length || xr.stopPct > 0);
+  $("#x-st").className = "pill " + (xOn ? "ok" : "");
+  $("#x-st").textContent = xOn ? xr.wallets.length + " wallet" + (xr.wallets.length === 1 ? "" : "s") : "off";
   $("#a-today").textContent = "Today: " + me.trade.today.buys + " buy" + (me.trade.today.buys === 1 ? "" : "s") + " · " + sol(me.trade.today.spent) + " of " + me.trade.dailyCapSol + " SOL";
   $("#s-sl").value = me.trade.slippagePct;
   $("#s-tip").value = String(me.trade.senderTip || 0);
   $("#posnote").textContent = on ? "Sell buttons trade right here with " + short(me.trade.wallet) + ", after you confirm." + (auto ? " Auto-buy is on." : "") + (me.trade.followSells ? " Following copied wallet sells." : "") : "“Sell” opens the token on GMGN. " + (me.trade.wallet ? "Trading on this site is turned off in Settings." : "To sell from this site, add your trading wallet’s key in Settings.");
 }
+function addExitStep(x, pct) {
+  const row = document.createElement("div");
+  row.style.cssText = "display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap";
+  row.innerHTML = '<span class="mute" style="font-size:13px">At</span><input data-x type="number" min="1.01" step="0.1" style="max-width:90px"><span class="mute" style="font-size:13px">x sell</span><input data-p type="number" min="1" max="100" step="1" style="max-width:90px"><span class="mute" style="font-size:13px">%</span><button type="button" class="btn ghost sm">Remove</button>';
+  row.querySelector("[data-x]").value = x ?? "";
+  row.querySelector("[data-p]").value = pct ?? "";
+  row.querySelector("button").onclick = () => row.remove();
+  $("#x-steps").appendChild(row);
+}
+// rows left empty are not steps
+function exitSteps() {
+  return [...$("#x-steps").children].map((r) => ({ x: r.querySelector("[data-x]").value, pct: r.querySelector("[data-p]").value })).filter((s) => s.x !== "" || s.pct !== "").map((s) => ({ x: +s.x, pct: +s.pct }));
+}
 async function saveSettings(extra) {
   $("#setmsg").innerHTML = '<span class="mute">Saving…</span>';
   const r = await api("/api/settings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Object.assign({ wallets: $("#s-w").value, copied: $("#s-c").value, tgChatId: $("#s-t").value, gmgnKey: $("#s-g").value, tradeKey: $("#s-k").value, tradeExtraKeys: $("#s-xk").value, maxBuySol: +$("#s-mb").value, slippagePct: +$("#s-sl").value, senderTip: +$("#s-tip").value,
     autoSol: +$("#a-sol").value, dailyCapSol: +$("#a-cap").value, skipRisky: $("#a-risk").checked, checklist: $("#a-cl").checked, minHolders: +$("#a-hold").value, followSells: $("#a-follow").checked,
-    exitWallets: $("#x-w").value, exitTpX: +$("#x-x").value, exitTpPct: +$("#x-p").value, exitStopPct: +$("#x-s").value, exitRestAtEntry: $("#x-e").checked }, extra)) });
+    exitWallets: $("#x-w").value, exitSteps: exitSteps(), exitStopPct: +$("#x-s").value, exitRestAtEntry: $("#x-e").checked }, extra)) });
   if (r.error) {
     $("#setmsg").innerHTML = '<span class="pill high">' + esc(r.error) + "</span>";
     // nothing was saved: the switches go back to what is saved, and the wrong field gets the focus
@@ -1103,6 +1119,7 @@ $("#a-follow").onchange = () => {
   if ($("#a-follow").checked && !confirm("Turn auto-sell on? When a wallet you copy sells a token you hold, the site sells the same part of yours right away.")) { $("#a-follow").checked = false; return; }
   saveSettings({ followSells: $("#a-follow").checked });
 };
+$("#x-add").onclick = () => addExitStep();
 $("#k-on").onchange = () => saveSettings({ tradeEnabled: $("#k-on").checked });
 $("#xk-rm").onclick = () => { if (confirm("Remove the extra buy wallets' keys from this site?")) saveSettings({ tradeExtraKeys: "", tradeExtraRemove: true }); };
 $("#k-rm").onclick = () => { if (confirm("Remove the trading key from this site? Trading turns off.")) saveSettings({ tradeKey: "", tradeRemove: true }); };

@@ -101,7 +101,7 @@ async function main(): Promise<void> {
   setInterval(() => void exits.tick().catch((e) => log.warn(`web: exit rules: ${e.message}`)), 3_000).unref();
   engine.onCopiedSell = (user, mint, tr, share) => {
     if (!trader.followsSells(user)) return;
-    if (exits.blocksFollow(user, mint)) return engine.notify(user, "warn", mint, `copied wallet ${tr.user.slice(0, 4)}… sold; not following, your exit rules decide until the take-profit`, `exit-nofollow:${mint}`, 10 * 60_000);
+    if (exits.blocksFollow(user, mint)) return engine.notify(user, "warn", mint, `copied wallet ${tr.user.slice(0, 4)}… sold; not following, your stop decides until the first take profit`, `exit-nofollow:${mint}`, 10 * 60_000);
     // two copied wallets selling the same token at once would send two whole-bag sells; the second fails on chain
     if (Date.now() - (soldAll.get(`${user} ${mint}`) ?? 0) < 60_000) return;
     const lead = `copied wallet ${tr.user.slice(0, 4)}… sold ${share !== null ? `${Math.round(share * 100)}% of its bag` : `${tr.sol.toFixed(2)} SOL`}`;
@@ -379,10 +379,18 @@ async function main(): Promise<void> {
         if (j.dailyCapSol !== undefined && !(dailyCapSol > 0 && dailyCapSol <= 100)) return send(res, 400, { error: "Daily cap is between 0 and 100 SOL" });
         const exitWallets = j.exitWallets !== undefined ? [...new Set(String(j.exitWallets).split(/\s+/).filter(Boolean))] : null;
         if (exitWallets?.some((w) => !isAddress(w))) return send(res, 400, { error: "Exit rules: one wallet address per line", field: "x-w" });
-        const tpX = Number(j.exitTpX), tpPct = Number(j.exitTpPct), stopPct = Number(j.exitStopPct);
-        if (exitWallets && !(tpX > 1 && tpX <= 1000)) return send(res, 400, { error: "Take profit is a multiple above 1, like 2", field: "x-x" });
-        if (exitWallets && !(tpPct >= 1 && tpPct <= 100)) return send(res, 400, { error: "Sell at take profit is 1 to 100%", field: "x-p" });
-        if (exitWallets && !(stopPct >= 1 && stopPct <= 99)) return send(res, 400, { error: "Stop is 1 to 99% below entry", field: "x-s" });
+        const stopPct = Number(j.exitStopPct ?? 0);
+        // a page still open from before take-profit steps sends one step as exitTpX and exitTpPct
+        const rawSteps: any[] = Array.isArray(j.exitSteps) ? j.exitSteps : j.exitTpX ? [{ x: j.exitTpX, pct: j.exitTpPct }] : [];
+        const exitSteps = rawSteps.map((x) => ({ x: Number(x?.x), pct: Number(x?.pct) })).sort((a, b) => a.x - b.x);
+        if (exitWallets) {
+          if (exitSteps.length > 10) return send(res, 400, { error: "Exit rules: at most 10 take profit steps" });
+          if (exitSteps.some((x) => !(x.x > 1 && x.x <= 1000))) return send(res, 400, { error: "Take profit is a multiple above 1, like 2" });
+          if (exitSteps.some((x) => !(x.pct >= 1 && x.pct <= 100))) return send(res, 400, { error: "Sell at take profit is 1 to 100%" });
+          if (exitSteps.some((x, i) => i > 0 && x.x === exitSteps[i - 1].x)) return send(res, 400, { error: "Two take profit steps have the same multiple" });
+          if (exitSteps.reduce((a, x) => a + x.pct, 0) > 100) return send(res, 400, { error: "Take profit steps sell more than 100% of the position" });
+          if (!(stopPct >= 0 && stopPct <= 99)) return send(res, 400, { error: "Stop is 0 (no stop) to 99% below entry", field: "x-s" });
+        }
         const minHolders = Number(j.minHolders);
         if (j.minHolders !== undefined && !(Number.isInteger(minHolders) && minHolders >= 0 && minHolders <= 1000)) return send(res, 400, { error: "Min holders is a whole number from 0 to 1000", field: "a-hold" });
         let warning = "";
@@ -407,7 +415,7 @@ async function main(): Promise<void> {
         if (j.tradeRemove === true) trader.set(user, { key: null });
         else trader.set(user, { key: kp ?? undefined, extraKeys: extraKps.length ? extraKps : j.tradeExtraRemove === true ? [] : undefined, maxBuySol: j.maxBuySol !== undefined ? maxBuySol : undefined, slippagePct: j.slippagePct !== undefined ? slippagePct : undefined, enabled: typeof j.tradeEnabled === "boolean" ? j.tradeEnabled : undefined,
           auto: typeof j.auto === "boolean" ? j.auto : undefined, followSells: typeof j.followSells === "boolean" ? j.followSells : undefined, skipRisky: typeof j.skipRisky === "boolean" ? j.skipRisky : undefined,
-          checklist: typeof j.checklist === "boolean" ? j.checklist : undefined, minHolders: j.minHolders !== undefined ? minHolders : undefined, exitRule: exitWallets ? { wallets: exitWallets, tpX, tpPct, stopPct, restAtEntry: j.exitRestAtEntry === true } : undefined,
+          checklist: typeof j.checklist === "boolean" ? j.checklist : undefined, minHolders: j.minHolders !== undefined ? minHolders : undefined, exitRule: exitWallets ? { wallets: exitWallets, steps: exitSteps, stopPct, restAtEntry: j.exitRestAtEntry === true } : undefined,
           autoSol: j.autoSol !== undefined ? autoSol : undefined, senderTip: j.senderTip !== undefined ? senderTip : undefined, dailyCapSol: j.dailyCapSol !== undefined ? dailyCapSol : undefined });
         if (wasAuto !== trader.autoOn(user)) log.info(`web: ${user} turned auto-buy ${wasAuto ? "off" : "on"}`);
         if (wasFollow !== trader.followsSells(user)) log.info(`web: ${user} turned follow sells ${wasFollow ? "off" : "on"}`);

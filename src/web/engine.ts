@@ -1147,6 +1147,13 @@ export function signals(s: Summary, copiedSells: { t: number; share: number | nu
   if (s.dumpRisk !== null && s.dumpRisk >= 0.1) {
     out.push({ level: s.dumpRisk >= 0.25 ? "high" : "warn", text: `dump risk ${Math.round(s.dumpRisk * 100)}% (5 min)` });
   }
+  // staircase pump: one group lifts a quiet token in steps (big buy + 3+ wallets in the same moment), then sells together
+  const st = s.stairs;
+  if (st.steps.length && (st.leadsSold > 0 || (st.lastSellT !== null && st.lastSellT > Date.now() - 120_000 && st.sold >= 2))) {
+    out.push({ level: "high", text: st.leadsSold ? "staircase whale sold" : `staircase group selling (${st.sold} wallets)` });
+  } else if (st.steps.length >= 2) {
+    out.push({ level: "warn", text: `staircase pump: ${st.steps.length} steps by a ${st.wallets}-wallet group` });
+  }
   if (s.dev && s.dev.boughtPct > 0.5 && s.dev.holdPct < 0.05) out.push({ level: "high", text: "dev sold out" });
   else if (s.dev && s.dev.soldSol >= 0.05) out.push({ level: "warn", text: `dev sold ${s.dev.soldSol.toFixed(2)} SOL` });
   if (s.smart.sold1h >= 2) out.push({ level: "warn", text: `${s.smart.sold1h} smart wallets sold` });
